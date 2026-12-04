@@ -1,0 +1,175 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  web-assets:
+    name: Build Web UI & Standalone WASM Bundle
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      - name: Setup Rust toolchain (wasm32)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install wasm-pack
+        uses: jetli/wasm-pack-action@v0.4.0
+
+      - name: Build WASM & frontend bundles
+        run: |
+          wasm-pack build crates/arch-wasm --target web --out-dir ../../ui/src/wasm-pkg
+          rm -f ui/src/wasm-pkg/.gitignore
+          npm --prefix ui ci
+          npm --prefix ui run typecheck
+          npm --prefix ui run build
+          npm --prefix ui run build:standalone
+
+      - name: Upload embedded web UI artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: embedded-web-ui
+          path: dist/web/
+          if-no-files-found: error
+
+      - name: Package web-standalone archive
+        run: |
+          mkdir -p release-assets
+          tar -czf "release-assets/arch-${GITHUB_REF_NAME}-web-standalone.tar.gz" -C dist/web-standalone .
+
+      - name: Upload web-standalone release asset
+        uses: actions/upload-artifact@v4
+        with:
+          name: asset-web-standalone
+          path: release-assets/arch-*-web-standalone.tar.gz
+          if-no-files-found: error
+
+  build-native:
+    name: Build ${{ matrix.target }}
+    needs: web-assets
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            cargo_args: ""
+            archive: tar.gz
+            bin_name: arch
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            cargo_args: ""
+            archive: tar.gz
+            bin_name: arch
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            cargo_args: ""
+            archive: zip
+            bin_name: arch.exe
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+            cargo_args: "--no-default-features --features server"
+            archive: tar.gz
+            bin_name: arch
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download embedded web UI
+        uses: actions/download-artifact@v4
+        with:
+          name: embedded-web-ui
+          path: dist/web
+
+      - name: Install musl-tools (Linux static build)
+        if: matrix.target == 'x86_64-unknown-linux-musl'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      - name: Build release binary
+        shell: bash
+        run: |
+          cargo build --release --bin arch --target "${{ matrix.target }}" ${{ matrix.cargo_args }}
+
+      - name: Package Unix archive
+        if: matrix.archive == 'tar.gz'
+        shell: bash
+        run: |
+          mkdir -p staging release-assets
+          cp "target/${{ matrix.target }}/release/${{ matrix.bin_name }}" "staging/${{ matrix.bin_name }}"
+          cp LICENSE README.md README.zh-CN.md staging/
+          chmod +x "staging/${{ matrix.bin_name }}"
+          tar -czf "release-assets/arch-${GITHUB_REF_NAME}-${{ matrix.target }}.tar.gz" -C staging .
+
+      - name: Package Windows archive
+        if: matrix.archive == 'zip'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path staging, release-assets | Out-Null
+          Copy-Item "target\${{ matrix.target }}\release\${{ matrix.bin_name }}" "staging\${{ matrix.bin_name }}"
+          Copy-Item LICENSE, README.md, README.zh-CN.md staging\
+          Compress-Archive -Path staging\* -DestinationPath "release-assets\arch-${env:GITHUB_REF_NAME}-${{ matrix.target }}.zip"
+
+      - name: Upload native release asset
+        uses: actions/upload-artifact@v4
+        with:
+          name: asset-${{ matrix.target }}
+          path: release-assets/*
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [web-assets, build-native]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all release assets
+        uses: actions/download-artifact@v4
+        with:
+          pattern: asset-*
+          merge-multiple: true
+          path: release-assets
+
+      - name: Generate SHA256SUMS.txt
+        run: |
+          cd release-assets
+          sha256sum arch-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: release-assets/*

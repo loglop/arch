@@ -1,0 +1,73 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: Build, Test & Lint
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Linux desktop WebView dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libgtk-3-dev \
+            libwebkit2gtk-4.1-dev \
+            libjavascriptcoregtk-4.1-dev \
+            libsoup-3.0-dev \
+            libayatana-appindicator3-dev
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+          targets: wasm32-unknown-unknown
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install wasm-pack
+        uses: jetli/wasm-pack-action@v0.4.0
+
+      - name: Build arch-wasm package
+        run: |
+          wasm-pack build crates/arch-wasm --target web --out-dir ../../ui/src/wasm-pkg
+          rm -f ui/src/wasm-pkg/.gitignore
+
+      - name: UI typecheck & builds (embedded + standalone)
+        run: |
+          npm --prefix ui ci
+          npm --prefix ui run typecheck
+          npm --prefix ui run build
+          npm --prefix ui run build:standalone
+
+      - name: Rust unit & integration tests
+        run: cargo test --workspace
+
+      - name: Rust clippy lint
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Headless server feature check
+        run: cargo check -p arch-cli --no-default-features --features server
+
+      - name: WASM target check
+        run: cargo check -p arch-wasm --target wasm32-unknown-unknown
+
+      - name: Validate showcase workspace with arch check
+        run: cargo run --bin arch -- check examples/order-platform-showcase --json

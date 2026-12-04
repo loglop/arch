@@ -1,0 +1,16 @@
+[package]
+name = "arch-compiler"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = ["fs"]
+fs = ["dep:walkdir"]
+
+[dependencies]
+arch-ir.workspace = true
+anyhow.workspace = true
+blake3.workspace = true
+serde_json.workspace = true
+walkdir = { workspace = true, optional = true }

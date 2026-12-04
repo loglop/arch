@@ -1,0 +1,118 @@
+// ============================================================================
+// 01: 核心架构演进图（演示单行阶段、choice 显式互斥分支、when 旁路开关、db/queue 形态与风险标）
+// ============================================================================
+
+graph checkout_flow "订单履约核心架构演进" {
+  direction: TB
+
+  group S1 "阶段 1：统一接入与风控前置" {
+    N_GW "API 网关与限流" [复用] {
+      sub:  "统一鉴权 · 幂等令牌校验 · 灰度路由"
+      code: ["GatewayAuthFilter.java"]
+      link: [@checkout_seq#GW]
+    }
+    N_RISK "交易风控引擎" [微调] {
+      sub:  "黑名单拦截 · 频次规则 · 异常设备识别"
+      jira: [ARCH-101]
+      link: [@task_catalog#T_RISK]
+    }
+    N_GW -> N_RISK : "前置风控校验"
+  }
+
+  group S2 "阶段 2：核心交易与支付清算" {
+    N_ORD "订单核心服务" [微调] {
+      sub:  "状态机收敛 · 幂等落库 · 库存预占"
+      meta {
+        范围: "全渠道下单与改单流量"
+        写入: "orders / order_items 主表"
+      }
+      code: ["OrderStateMachine.java", "OrderRepository.java"]
+      jira: [ARCH-102]
+      link: [@er_model#orders, @task_catalog#T_ORD]
+    }
+    choice payment_mode {
+      option unified {
+        N_PAY_UNIFIED "统一收单网关" [复用] {
+          sub:  "复用现有渠道适配器，单笔主支付单事务简单"
+          code: ["PaymentGatewayService.java"]
+          link: [@er_model#payments, @task_catalog#T_PAY]
+        }
+        N_ORD ==> N_PAY_UNIFIED : "发起支付"
+      }
+      option split {
+        N_PAY_SPLIT "多主体分账清算" [新开发] {
+          sub:  "实时拆分平台佣金与商户货款，新增分账账本服务"
+          risk: "需保证主订单与分账子单最终一致，对账失败须自动挂起提现。"
+          code: ["PaymentGatewayService.java", "SplitLedgerService.java"]
+          jira: [ARCH-205]
+          link: [@er_model#payments, @task_catalog#T_PAYS]
+        }
+        N_ORD ==> N_PAY_SPLIT : "发起分账支付"
+      }
+    }
+    N_DB "订单核心主库 (MySQL)" [底座] {
+      shape: db
+      sub:   "orders / order_items / payments / shipments"
+      link:  [@er_model#orders]
+    }
+    N_ORD -> N_DB
+  }
+
+  group S3 "阶段 3：异步事件总线与履约履历" {
+    N_MQ "交易事件总线 (MQ)" [主链] {
+      shape: queue
+      sub:   "order.paid / order.shipped / order.refunded"
+      link:  [@checkout_seq#MQ]
+    }
+    N_FUL "履约调度与发运" [微调] {
+      sub:  "智能拆单 · 仓配路由 · 物流轨迹回写"
+      meta {
+        范围: "所有已支付待履约订单"
+        写入: "shipments 履约单与仓配关联"
+      }
+      link: [@er_model#shipments, @task_catalog#T_FUL]
+    }
+    when (enable_audit_stream == true) {
+      N_AUD "全链路审计归档" [新开发] {
+        sub:  "消费状态变更事件，异步落 order_audit 分区表"
+        jira: [ARCH-301]
+        link: [@er_model#order_audit, @task_catalog#T_AUD]
+      }
+      N_MQ -.-> N_AUD : "审计事件"
+    }
+    N_MQ ==> N_FUL : "履约派单"
+  }
+
+  group S4 "阶段 4：订单检索与只读查询视图" {
+    choice search_backend {
+      option db {
+        N_READ "只读从库查询" [复用] {
+          sub:  "零额外组件，适合单号/用户 ID 精确查"
+          risk: "高并发多条件模糊检索存在慢查询风险。"
+        }
+        N_DB -.-> N_READ
+      }
+      option es {
+        N_ES "Elasticsearch 检索集群" [新开发] {
+          shape: db
+          sub:   "CDC 异步增量同步 · 毫秒级组合筛选"
+          jira:  [ARCH-310]
+          link:  [@er_model#search_index, @task_catalog#T_ES]
+        }
+        N_DB ==> N_ES : "CDC Binlog"
+      }
+    }
+  }
+
+  N_RISK        ==> N_ORD : "放行下单"
+  N_PAY_UNIFIED ==> N_MQ  : "支付成功事件"
+  N_PAY_SPLIT   ==> N_MQ  : "分账清算完成事件"
+
+  layout {
+    canvas { mode: col(gap: 52, align: center), max_width: 1120 }
+    S1 { mode: row(gap: 52, align: stretch), width: full }
+    S2 { mode: row(gap: 44, align: stretch), width: full }
+    S3 { mode: row(gap: 48, align: stretch), width: full }
+    S4 { mode: row(gap: 32, align: stretch), width: full }
+  }
+}

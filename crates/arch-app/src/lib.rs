@@ -1,0 +1,521 @@
+pub mod fs_browser;
+
+use arch_ir::{CommentTarget, DecisionValue, WorkspaceState};
+use arch_runtime::{
+    add_comment, build_export_bundle, delete_comment, enrich_comments, export_markdown,
+    export_zip_bytes, load_registry, load_workspace_bundle, register_workspace, save_registry,
+    save_state, update_comment, ExportOptions, WorkspaceBundle,
+};
+use base64::Engine as _;
+use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::fs;
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
+use tokio::sync::broadcast;
+
+pub type FolderPickerFn =
+    Arc<dyn Fn() -> Pin<Box<dyn Future<Output = Option<PathBuf>> + Send>> + Send + Sync>;
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DispatchResponse {
+    pub status: u16,
+    pub data: Value,
+}
+
+impl DispatchResponse {
+    pub fn ok(data: Value) -> Self {
+        Self { status: 200, data }
+    }
+    pub fn err(status: u16, msg: impl Into<String>) -> Self {
+        Self {
+            status,
+            data: json!({ "error": msg.into() }),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum AppEvent {
+    WorkspaceUpdated { workspace: String, hash: String },
+}
+
+pub struct AppDispatcher {
+    data_dir: PathBuf,
+    active_workspace: Mutex<Option<PathBuf>>,
+    watcher: Mutex<Option<RecommendedWatcher>>,
+    folder_picker: Mutex<Option<FolderPickerFn>>,
+    events_tx: broadcast::Sender<AppEvent>,
+}
+
+impl AppDispatcher {
+    pub fn new(data_dir: PathBuf, initial_workspace: Option<PathBuf>) -> Arc<Self> {
+        let (events_tx, _) = broadcast::channel(64);
+        let reg = load_registry(&data_dir);
+        let resolved = initial_workspace
+            .or_else(|| reg.active.as_ref().map(PathBuf::from))
+            .filter(|p| p.is_dir());
+
+        let this = Arc::new(Self {
+            data_dir,
+            active_workspace: Mutex::new(resolved.clone()),
+            watcher: Mutex::new(None),
+            folder_picker: Mutex::new(None),
+            events_tx,
+        });
+
+        if let Some(dir) = resolved {
+            this.install_watcher(&dir);
+        }
+        this
+    }
+
+    pub fn set_folder_picker(&self, picker: FolderPickerFn) {
+        if let Ok(mut guard) = self.folder_picker.lock() {
+            *guard = Some(picker);
+        }
+    }
+
+    pub fn subscribe_events(&self) -> broadcast::Receiver<AppEvent> {
+        self.events_tx.subscribe()
+    }
+
+    fn current_dir(&self) -> Option<PathBuf> {
+        self.active_workspace.lock().ok().and_then(|g| g.clone())
+    }
+
+    fn has_native_picker(&self) -> bool {
+        let has_injected = self
+            .folder_picker
+            .lock()
+            .ok()
+            .is_some_and(|g| g.is_some());
+        has_injected || cfg!(target_os = "macos")
+    }
+
+    fn extra_browse_roots(&self) -> Vec<PathBuf> {
+        self.current_dir().into_iter().collect()
+    }
+
+    fn install_watcher(&self, dir: &Path) {
+        let tx = self.events_tx.clone();
+        let watch_path = dir.to_path_buf();
+        let ws_label = watch_path.to_string_lossy().to_string();
+        let watcher = notify::recommended_watcher(move |res: Result<Event, notify::Error>| {
+            if let Ok(ev) = res {
+                let relevant = ev.paths.iter().any(|p| {
+                    let s = p.to_string_lossy();
+                    s.ends_with(".arch")
+                        || s.ends_with("state.json")
+                        || s.ends_with("comments.json")
+                });
+                if relevant {
+                    let hash = arch_compiler::compile_workspace_dir(&watch_path)
+                        .map(|ir| ir.hash)
+                        .unwrap_or_default();
+                    let _ = tx.send(AppEvent::WorkspaceUpdated {
+                        workspace: ws_label.clone(),
+                        hash,
+                    });
+                }
+            }
+        });
+        if let Ok(mut w) = watcher {
+            let _ = w.watch(dir, RecursiveMode::Recursive);
+            if let Ok(mut guard) = self.watcher.lock() {
+                *guard = Some(w);
+            }
+        }
+    }
+
+    fn switch_workspace(&self, dir: PathBuf) -> Result<WorkspaceBundle, String> {
+        if !dir.is_dir() {
+            return Err(format!("Directory does not exist: {}", dir.display()));
+        }
+        let canon = fs::canonicalize(&dir).unwrap_or(dir);
+        let bundle = load_workspace_bundle(&canon).map_err(|e| e.to_string())?;
+        let _ = register_workspace(&self.data_dir, &canon, &bundle.ir.meta.title);
+        if let Ok(mut guard) = self.active_workspace.lock() {
+            *guard = Some(canon.clone());
+        }
+        self.install_watcher(&canon);
+        let _ = self.events_tx.send(AppEvent::WorkspaceUpdated {
+            workspace: canon.to_string_lossy().to_string(),
+            hash: bundle.ir.hash.clone(),
+        });
+        Ok(bundle)
+    }
+
+    pub async fn dispatch(&self, method: &str, path_and_query: &str, body: Value) -> DispatchResponse {
+        let (path, query) = match path_and_query.split_once('?') {
+            Some((p, q)) => (p, q),
+            None => (path_and_query, ""),
+        };
+        let norm = path.trim_end_matches('/');
+        let norm = if norm.is_empty() { "/" } else { norm };
+
+        match (method, norm) {
+            ("GET", "/api/health") => DispatchResponse::ok(json!({
+                "ok": true,
+                "service": "arch",
+                "version": env!("CARGO_PKG_VERSION"),
+                "platform": fs_browser::current_platform(),
+                "nativePicker": self.has_native_picker(),
+            })),
+            ("GET", "/api/workspaces") => {
+                let reg = load_registry(&self.data_dir);
+                let active = self.current_dir().map(|p| p.to_string_lossy().to_string());
+                let capabilities =
+                    fs_browser::build_capabilities(self.has_native_picker(), &self.extra_browse_roots());
+                DispatchResponse::ok(json!({
+                    "active": active,
+                    "recent": enrich_recent(&reg.recent),
+                    "capabilities": capabilities,
+                }))
+            }
+            ("GET", "/api/workspaces/discover") => {
+                let extra = self.extra_browse_roots();
+                let found = tokio::task::spawn_blocking(move || {
+                    fs_browser::discover_workspaces(&extra)
+                })
+                .await
+                .unwrap_or_default();
+                DispatchResponse::ok(json!({
+                    "workspaces": found,
+                }))
+            }
+            ("GET", "/api/fs/list") => {
+                let target = query_param(query, "path");
+                let extra = self.extra_browse_roots();
+                let listed = tokio::task::spawn_blocking(move || {
+                    fs_browser::list_directory(target.as_deref(), &extra)
+                })
+                .await;
+                match listed {
+                    Ok(Ok(resp)) => DispatchResponse::ok(serde_json::to_value(resp).unwrap_or(Value::Null)),
+                    Ok(Err((status, msg))) => DispatchResponse::err(status, msg),
+                    Err(e) => DispatchResponse::err(500, e.to_string()),
+                }
+            }
+            ("POST", "/api/workspaces/open") => {
+                let Some(path_str) = body.get("path").and_then(|v| v.as_str()) else {
+                    return DispatchResponse::err(400, "Missing 'path'");
+                };
+                let expanded = fs_browser::expand_tilde_path(path_str);
+                match self.switch_workspace(expanded) {
+                    Ok(bundle) => DispatchResponse::ok(serde_json::to_value(bundle).unwrap_or(Value::Null)),
+                    Err(e) => DispatchResponse::err(400, e),
+                }
+            }
+            ("POST", "/api/workspaces/pick") => {
+                let picker = self.folder_picker.lock().ok().and_then(|g| g.clone());
+                let picked = if let Some(p) = picker {
+                    p().await
+                } else if cfg!(target_os = "macos") {
+                    pick_folder_macos_fallback().await
+                } else {
+                    return DispatchResponse::ok(json!({
+                        "unsupported": true,
+                        "reason": "当前服务端运行在无头环境，不支持系统原生目录弹窗，请使用应用内目录浏览器",
+                    }));
+                };
+                match picked {
+                    Some(dir) => match self.switch_workspace(dir) {
+                        Ok(bundle) => DispatchResponse::ok(serde_json::to_value(bundle).unwrap_or(Value::Null)),
+                        Err(e) => DispatchResponse::err(400, e),
+                    },
+                    None => DispatchResponse::ok(json!({ "cancelled": true })),
+                }
+            }
+            ("POST", "/api/workspaces/init") => {
+                let Some(path_str) = body.get("path").and_then(|v| v.as_str()) else {
+                    return DispatchResponse::err(400, "Missing 'path'");
+                };
+                let title = body
+                    .get("title")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("New Arch Spec");
+                let dir = fs_browser::expand_tilde_path(path_str);
+                if let Err(e) = arch_assets::scaffold_starter_workspace(&dir, title) {
+                    return DispatchResponse::err(500, e.to_string());
+                }
+                match self.switch_workspace(dir) {
+                    Ok(bundle) => DispatchResponse::ok(serde_json::to_value(bundle).unwrap_or(Value::Null)),
+                    Err(e) => DispatchResponse::err(400, e),
+                }
+            }
+            ("DELETE", "/api/workspaces") => {
+                let target = query_param(query, "path");
+                let mut reg = load_registry(&self.data_dir);
+                if let Some(t) = target {
+                    reg.recent.retain(|r| r.path != t);
+                    if reg.active.as_deref() == Some(t.as_str()) {
+                        reg.active = reg.recent.first().map(|r| r.path.clone());
+                    }
+                    let _ = save_registry(&self.data_dir, &reg);
+                }
+                DispatchResponse::ok(json!({ "ok": true, "recent": enrich_recent(&reg.recent) }))
+            }
+            ("GET", "/api/workspace/current") => {
+                let Some(dir) = self.current_dir() else {
+                    return DispatchResponse::ok(json!({ "empty": true }));
+                };
+                match load_workspace_bundle(&dir) {
+                    Ok(bundle) => DispatchResponse::ok(serde_json::to_value(bundle).unwrap_or(Value::Null)),
+                    Err(e) => DispatchResponse::err(500, e.to_string()),
+                }
+            }
+            ("PUT", "/api/workspace/state") => {
+                let Some(dir) = self.current_dir() else {
+                    return DispatchResponse::err(400, "No active workspace");
+                };
+                let state: WorkspaceState = match serde_json::from_value(body) {
+                    Ok(s) => s,
+                    Err(e) => return DispatchResponse::err(400, format!("Invalid state: {}", e)),
+                };
+                if let Err(e) = save_state(&dir, &state) {
+                    return DispatchResponse::err(500, e.to_string());
+                }
+                match load_workspace_bundle(&dir) {
+                    Ok(bundle) => DispatchResponse::ok(serde_json::to_value(bundle).unwrap_or(Value::Null)),
+                    Err(e) => DispatchResponse::err(500, e.to_string()),
+                }
+            }
+            ("GET", "/api/workspace/comments") => {
+                let Some(dir) = self.current_dir() else {
+                    return DispatchResponse::err(400, "No active workspace");
+                };
+                let only_open = query_param(query, "status").as_deref() == Some("open");
+                match load_workspace_bundle(&dir) {
+                    Ok(b) => {
+                        let list = enrich_comments(&b.ir, &b.comments, only_open);
+                        DispatchResponse::ok(json!({ "comments": list }))
+                    }
+                    Err(e) => DispatchResponse::err(500, e.to_string()),
+                }
+            }
+            ("POST", "/api/workspace/comments") => {
+                let Some(dir) = self.current_dir() else {
+                    return DispatchResponse::err(400, "No active workspace");
+                };
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct CreateCommentReq {
+                    target: CommentTarget,
+                    body: String,
+                    #[serde(default)]
+                    author: Option<String>,
+                    #[serde(default)]
+                    active_decisions: BTreeMap<String, DecisionValue>,
+                }
+                let req: CreateCommentReq = match serde_json::from_value(body) {
+                    Ok(r) => r,
+                    Err(e) => return DispatchResponse::err(400, format!("Invalid comment: {}", e)),
+                };
+                if req.body.trim().is_empty() {
+                    return DispatchResponse::err(400, "Comment body cannot be empty");
+                }
+                match add_comment(&dir, req.target, req.body.trim().to_string(), req.author, req.active_decisions) {
+                    Ok(entry) => DispatchResponse::ok(serde_json::to_value(entry).unwrap_or(Value::Null)),
+                    Err(e) => DispatchResponse::err(500, e.to_string()),
+                }
+            }
+            ("GET", "/api/workspace/file") => {
+                let Some(dir) = self.current_dir() else {
+                    return DispatchResponse::err(400, "No active workspace");
+                };
+                let Some(rel) = query_param(query, "path") else {
+                    return DispatchResponse::err(400, "Missing 'path' query param");
+                };
+                if rel.contains("..") || Path::new(&rel).is_absolute() {
+                    return DispatchResponse::err(403, "Invalid path");
+                }
+                let full = dir.join(&rel);
+                match fs::read_to_string(&full) {
+                    Ok(content) => DispatchResponse::ok(json!({ "path": rel, "content": content })),
+                    Err(e) => DispatchResponse::err(404, e.to_string()),
+                }
+            }
+            ("POST", "/api/workspace/export/markdown") => {
+                let Some(dir) = self.current_dir() else {
+                    return DispatchResponse::err(400, "No active workspace");
+                };
+                match load_workspace_bundle(&dir) {
+                    Ok(b) => {
+                        let md = export_markdown(&b.ir, &b.state.decisions, &b.comments);
+                        DispatchResponse::ok(json!({
+                            "filename": format!("{}.md", sanitize_filename(&b.ir.meta.title)),
+                            "markdown": md,
+                        }))
+                    }
+                    Err(e) => DispatchResponse::err(500, e.to_string()),
+                }
+            }
+            ("POST", "/api/workspace/export/zip") => {
+                let Some(dir) = self.current_dir() else {
+                    return DispatchResponse::err(400, "No active workspace");
+                };
+                let include_svg = body
+                    .get("includeSvg")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(true);
+                match load_workspace_bundle(&dir) {
+                    Ok(b) => {
+                        let mut decisions = b.state.decisions.clone();
+                        let mut preset_name = b.state.active_preset.clone();
+                        if let Some(pname) = body.get("preset").and_then(|v| v.as_str()) {
+                            if let Some(p) = b.ir.presets.iter().find(|p| p.name == pname) {
+                                for (k, v) in &p.values {
+                                    decisions.insert(k.clone(), v.clone());
+                                }
+                                preset_name = Some(p.name.clone());
+                            } else {
+                                return DispatchResponse::err(400, format!("Preset '{pname}' not found"));
+                            }
+                        }
+                        let opts = ExportOptions {
+                            include_svg,
+                            include_html_shell: true,
+                            include_comments: true,
+                            preset_name,
+                        };
+                        let bundle = build_export_bundle(&b.ir, &decisions, &b.comments, &opts);
+                        match export_zip_bytes(&bundle) {
+                            Ok(bytes) => {
+                                let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
+                                DispatchResponse::ok(json!({
+                                    "filename": bundle.zip_filename,
+                                    "base64": encoded,
+                                    "docCount": bundle.stats.doc_count,
+                                    "svgCount": bundle.stats.svg_count,
+                                    "totalFiles": bundle.stats.total_files,
+                                    "fallbackDiagrams": bundle.stats.fallback_diagrams,
+                                }))
+                            }
+                            Err(e) => DispatchResponse::err(500, e.to_string()),
+                        }
+                    }
+                    Err(e) => DispatchResponse::err(500, e.to_string()),
+                }
+            }
+            _ => {
+                // Dynamic comment item routes: `/api/workspace/comments/{id}`
+                if let Some(cid) = norm.strip_prefix("/api/workspace/comments/") {
+                    let Some(dir) = self.current_dir() else {
+                        return DispatchResponse::err(400, "No active workspace");
+                    };
+                    match method {
+                        "PATCH" => {
+                            let status = body.get("status").and_then(|v| v.as_str()).map(str::to_string);
+                            // 修改正文时与创建接口保持一致：裁剪空白并禁止提交空评论
+                            let text = match body.get("body").and_then(|v| v.as_str()) {
+                                Some(raw) => {
+                                    let trimmed = raw.trim();
+                                    if trimmed.is_empty() {
+                                        return DispatchResponse::err(400, "Comment body cannot be empty");
+                                    }
+                                    Some(trimmed.to_string())
+                                }
+                                None => None,
+                            };
+                            let note = body.get("resolutionNote").and_then(|v| v.as_str()).map(str::to_string);
+                            match update_comment(&dir, cid, status, text, note) {
+                                Ok(Some(c)) => return DispatchResponse::ok(serde_json::to_value(c).unwrap_or(Value::Null)),
+                                Ok(None) => return DispatchResponse::err(404, "Comment not found"),
+                                Err(e) => return DispatchResponse::err(500, e.to_string()),
+                            }
+                        }
+                        "DELETE" => match delete_comment(&dir, cid) {
+                            Ok(true) => return DispatchResponse::ok(json!({ "deleted": true })),
+                            Ok(false) => return DispatchResponse::err(404, "Comment not found"),
+                            Err(e) => return DispatchResponse::err(500, e.to_string()),
+                        },
+                        _ => {}
+                    }
+                }
+                DispatchResponse::err(404, format!("Unknown API route: {} {}", method, norm))
+            }
+        }
+    }
+}
+
+fn enrich_recent(items: &[arch_runtime::RecentWorkspace]) -> Vec<Value> {
+    items
+        .iter()
+        .map(|r| {
+            json!({
+                "path": r.path,
+                "title": r.title,
+                "lastOpenedAt": r.last_opened_at,
+                "exists": Path::new(&r.path).is_dir(),
+            })
+        })
+        .collect()
+}
+
+fn query_param(query: &str, key: &str) -> Option<String> {
+    for pair in query.split('&') {
+        if let Some((k, v)) = pair.split_once('=')
+            && k == key
+        {
+            return Some(percent_decode(v));
+        }
+    }
+    None
+}
+
+fn percent_decode(s: &str) -> String {
+    let mut bytes = Vec::with_capacity(s.len());
+    let raw = s.as_bytes();
+    let mut i = 0;
+    while i < raw.len() {
+        if raw[i] == b'%' && i + 2 < raw.len() {
+            if let Ok(hex) = std::str::from_utf8(&raw[i + 1..i + 3])
+                && let Ok(val) = u8::from_str_radix(hex, 16)
+            {
+                bytes.push(val);
+                i += 3;
+                continue;
+            }
+        } else if raw[i] == b'+' {
+            bytes.push(b' ');
+            i += 1;
+            continue;
+        }
+        bytes.push(raw[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+fn sanitize_filename(s: &str) -> String {
+    let out: String = s
+        .chars()
+        .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .collect();
+    if out.is_empty() { "arch-export".into() } else { out }
+}
+
+async fn pick_folder_macos_fallback() -> Option<PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        let out = tokio::process::Command::new("osascript")
+            .args(["-e", "POSIX path of (choose folder with prompt \"Select Arch Workspace\")"])
+            .output()
+            .await
+            .ok()?;
+        if out.status.success() {
+            let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !p.is_empty() {
+                return Some(PathBuf::from(p));
+            }
+        }
+    }
+    None
+}

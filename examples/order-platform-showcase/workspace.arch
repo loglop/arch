@@ -1,0 +1,126 @@
+workspace "订单与履约平台架构演进（Arch 全功能示例）" {
+  theme: light
+  badge 待确认   { color: slate }
+  badge 复用     { color: green,   weight: 0 }
+  badge 微调     { color: amber,   weight: 1 }
+  badge 新开发   { color: red,     weight: 3 }
+  badge 卡点     { color: crimson }
+  badge 主链     { color: blue }
+  badge 前序     { color: cyan }
+  badge 上游     { color: purple }
+  badge 底座     { color: green }
+  badge 平台     { color: purple }
+  badge 规划中   { color: slate }
+  badge 伴生干扰 { color: slate }
+  badge 已有     { color: green }
+  badge 新增     { color: red }
+  badge 改造     { color: amber }
+}
+
+// ============================================================================
+// 核心架构决策（覆盖 enum 与 bool 两种决策类型）
+// ============================================================================
+
+decision payment_mode "支付清算模式" {
+  status: pending
+  owner: "交易架构组"
+  default: unified
+  options {
+    unified "统一收单网关（推荐）" { note: "复用现有渠道适配器，单笔事务更简单" }
+    split   "多主体分账清算"       { note: "支持平台与商户实时分账，需新增分账账本服务" }
+  }
+}
+
+decision search_backend "订单检索引擎" {
+  status: confirmed
+  owner: "平台中间件组"
+  default: es
+  options {
+    db "直接走只读从库查询"       { note: "零额外组件，但多条件组合检索慢" }
+    es "独立 Elasticsearch 索引"  { note: "通过 CDC 异步同步，支持毫秒级组合筛选" }
+  }
+}
+
+decision enable_audit_stream "开启全链路审计事件流" {
+  type: bool
+  status: pending
+  owner: "合规与风控组"
+  default: true
+  note: "开启后写入 order_audit 审计表并启用夜间归档任务"
+}
+
+preset "轻量基线" {
+  payment_mode        = unified
+  search_backend      = db
+  enable_audit_stream = false
+}
+
+preset "推荐演进方案" {
+  payment_mode        = unified
+  search_backend      = es
+  enable_audit_stream = true
+}
+
+preset "分账全量高配" {
+  payment_mode        = split
+  search_backend      = es
+  enable_audit_stream = true
+}
+
+// ============================================================================
+// 预设分屏视图（覆盖多栏分屏、实时指标卡与多图谱页签）
+// ============================================================================
+
+view arch_overview "架构评审主控屏" {
+  pin_decisions: [payment_mode, search_backend, enable_audit_stream]
+  mode: ghost
+
+  metrics {
+    "激活新开发项" = count(checkout_flow.active_nodes where badge == 新开发)
+    "微调复用项"   = count(checkout_flow.active_nodes where badge == 微调)
+    "待确认决策"   = count(decisions where status == pending)
+  }
+
+  layout: grid(cols: "3fr 2fr", rows: "1fr", gap: 12) {
+    panel graph(checkout_flow) {
+      at: [1, 1]
+      tabs: [graph(batch_dag), timeline(daily_schedule), sequence(checkout_seq), er(er_model)]
+    }
+    panel table(task_catalog) {
+      at: [1, 2]
+      tabs: [doc(arch_notes)]
+    }
+  }
+}
+
+view jobs_and_timeline "批处理拓扑与时间轴" {
+  pin_decisions: [enable_audit_stream]
+  mode: ghost
+
+  layout: grid(cols: "1fr 1fr", rows: "1fr", gap: 12) {
+    panel graph(batch_dag) {
+      at: [1, 1]
+      tabs: [timeline(daily_schedule)]
+    }
+    panel timeline(daily_schedule) {
+      at: [1, 2]
+      tabs: [table(task_catalog)]
+    }
+  }
+}
+
+view data_model_studio "数据模型与清册" {
+  pin_decisions: [enable_audit_stream, search_backend]
+  mode: ghost
+
+  layout: grid(cols: "1fr 1fr", rows: "1fr", gap: 12) {
+    panel er(er_model) {
+      at: [1, 1]
+      tabs: [sequence(checkout_seq)]
+    }
+    panel table(task_catalog) {
+      at: [1, 2]
+      tabs: [doc(arch_notes)]
+    }
+  }
+}

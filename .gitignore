@@ -1,0 +1,20 @@
+# Build & dependencies
+/target/
+/dist/
+/node_modules/
+/ui/node_modules/
+/ui/dist/
+/ui/src/wasm-pkg/
+
+# OS & editor junk
+.DS_Store
+*.swp
+*.swo
+.vscode/
+.idea/
+
+# Local env & secrets
+.env
+.env.*
+!.env.example
+examples/**/.arch/

@@ -1,0 +1,164 @@
+// ============================================================================
+// 03: 四层交互 ER 模型、多向联动清册表与实时风险文档
+// ============================================================================
+
+er er_model "核心订单与履约数据模型 ER" {
+  entity orders "orders · 订单核心主表" [已有] {
+    order_id       : varchar(64)  [PK]       { note: "全局雪花订单主键" }
+    customer_id    : varchar(64)  [FK,IDX]   { note: "下单买家 ID" }
+    merchant_id    : varchar(64)  [FK,IDX]   { note: "归属商户 ID" }
+    order_status   : varchar(32)  [IDX]      { note: "CREATED / PAID / SHIPPED / CLOSED" }
+    total_amount   : decimal(12,2)           { note: "订单应付总金额" }
+    currency       : varchar(8)              { note: "币种（默认 CNY）" }
+    when (payment_mode == split) {
+      split_rule_id : varchar(64) [NEW]      { note: "分账模式新增：关联分账模板" }
+    }
+    created_at     : datetime     [IDX]
+    updated_at     : datetime
+  }
+
+  entity order_items "order_items · 订单商品明细" [已有] {
+    item_id        : bigint       [PK]
+    order_id       : varchar(64)  [FK,IDX]
+    sku_id         : varchar(64)  [FK]       { note: "关联库存 SKU" }
+    quantity       : int
+    unit_price     : decimal(12,2)
+  }
+
+  entity payments "payments · 支付与清算流水" [改造] {
+    payment_id     : varchar(64)  [PK]
+    order_id       : varchar(64)  [FK,UK]    { note: "单订单对应唯一主支付单" }
+    channel_code   : varchar(32)             { note: "渠道编码" }
+    channel_txn_no : varchar(128) [UK]       { note: "第三方渠道流水号（对账锚点）" }
+    paid_amount    : decimal(12,2)
+    when (payment_mode == split) {
+      split_status : varchar(32)  [NEW]      { note: "分账清算状态" }
+    }
+    paid_at        : datetime
+  }
+
+  entity shipments "shipments · 履约与物流单" [微调] {
+    shipment_id    : varchar(64)  [PK]
+    order_id       : varchar(64)  [FK,IDX]
+    warehouse_code : varchar(32)
+    tracking_no    : varchar(64)  [IDX]
+    ship_status    : varchar(32)
+    shipped_at     : datetime
+  }
+
+  when (enable_audit_stream == true) {
+    entity order_audit "order_audit · 全链路状态审计表" [新增] {
+      audit_id     : bigint       [PK]
+      order_id     : varchar(64)  [FK,IDX]
+      event_type   : varchar(64)  [NEW]
+      diff_json    : json         [NEW]      { note: "变更前后字段快照" }
+      created_at   : datetime     [PK]       { note: "按月 RANGE 分区键" }
+    }
+  }
+
+  when (search_backend == es) {
+    entity search_index "search_index · ES 宽表检索索引" [新增] {
+      order_id     : varchar(64)  [PK,FK]
+      keyword_text : text         [NEW]      { note: "分词检索字段（商品+收件人）" }
+      order_status : varchar(32)  [IDX]
+      synced_at    : datetime     [NEW]
+    }
+  }
+
+  entity customers "customers · 买家主档" [已有] {
+    customer_id    : varchar(64)  [PK]
+    phone_hash     : varchar(64)  [UK]
+    member_tier    : varchar(32)
+  }
+
+  entity merchants "merchants · 商户主档" [已有] {
+    merchant_id    : varchar(64)  [PK]
+    merchant_name  : varchar(128)
+    settle_cycle   : varchar(16)             { note: "T+1 / T+7 结算周期" }
+  }
+
+  entity inventory "inventory · SKU 库存主表" [已有] {
+    sku_id         : varchar(64)  [PK]
+    available_qty  : int
+    reserved_qty   : int
+  }
+
+  orders 1--1 payments    : "order_id"
+  orders 1--N order_items : "order_id"
+  orders 1--N shipments   : "order_id"
+  when (enable_audit_stream == true) {
+    orders 1--N order_audit : "order_id (异步审计)"
+  }
+  when (search_backend == es) {
+    orders 1--1 search_index : "CDC Binlog 同步"
+  }
+  orders      N--1 customers : "customer_id"
+  orders      N--1 merchants : "merchant_id"
+  order_items N--1 inventory : "sku_id 库存扣减"
+}
+
+table task_catalog "全量任务与表结构清册" {
+  columns: [所属领域, 编号, 状态, 模块或任务名, 调度或落库说明, 核心契约与边界]
+
+  | 核心交易 | T_RISK | [微调]   | 交易风控引擎         | 同步前置拦截，耗时 < 30ms         | 命中黑名单直接拒绝下单，不进入状态机                           | #T_RISK   @ref(@checkout_flow#N_RISK)
+  | 核心交易 | T_ORD  | [微调]   | 订单核心服务         | 落 orders / order_items 主库      | 严格幂等令牌防重复下单；库存采用预占 + 支付确认扣减            | #T_ORD    @ref(@checkout_flow#N_ORD, @er_model#orders)
+  | 核心交易 | T_PAY  | [复用]   | 支付清算服务（统一） | 复用统一收单网关                  | 单笔主支付单 channel_txn_no 唯一，供日终对账锚定               | #T_PAY    @when(payment_mode == unified) @ref(@checkout_flow#N_PAY_UNIFIED, @batch_dag#B_RECON, @er_model#payments)
+  | 核心交易 | T_PAYS | [新开发] | 支付清算服务（分账） | 新增分账账本与 split_rule_id      | 支持平台与商户实时拆账，对账异常自动挂起提现                   | #T_PAYS   @when(payment_mode == split) @ref(@checkout_flow#N_PAY_SPLIT, @er_model#payments)
+  | 履约检索 | T_FUL  | [微调]   | 履约调度与发运       | 消费 order.paid 异步派单          | 落 shipments 表并回写物流轨迹，不阻塞下单主线程                | #T_FUL    @ref(@checkout_flow#N_FUL, @er_model#shipments)
+  | 履约检索 | T_ES   | [新开发] | Elasticsearch 索引   | CDC Binlog 增量同步 search_index  | 支持毫秒级组合筛选，解决从库模糊查询慢 SQL 问题                | #T_ES     @when(search_backend == es) @ref(@checkout_flow#N_ES, @er_model#search_index)
+  | 审计归档 | T_AUD  | [新开发] | 全链路审计归档       | 每日 18:00 单次触发分区冷备       | 按月 RANGE 分区，DROP PARTITION 秒级清理过期历史               | #T_AUD    @when(enable_audit_stream == true) @ref(@batch_dag#B_ARCH, @daily_schedule#TL_ARCH, @er_model#order_audit)
+  | 日终批处理 | T_SNAP | [底座]   | 订单日终快照         | 每日 00:30 单次触发               | 固化 T-1 订单终态，作为日终对账与审计的统一基线                | #T_SNAP   @ref(@batch_dag#B_SNAP, @daily_schedule#TL_SNAP)
+  | 日终批处理 | T_BANK | [上游]   | 渠道对账单拉取       | 每日 01:00-02:30 轮询拉取         | 03:00 前须拉齐全部渠道流水文件                                 | #T_BANK   @ref(@batch_dag#B_BANK, @daily_schedule#TL_BANK)
+  | 日终批处理 | T_RECON | [主链]  | 三方资金对账引擎     | 每日 01:30-04:30 / 15m            | 核对订单、支付流水与渠道账单三方一致，输出差异单               | #T_RECON  @ref(@batch_dag#B_RECON, @daily_schedule#TL_RECON)
+  | 日终批处理 | T_SETTLE | [卡点] | 商户结算打款单       | 每日 05:00-07:30 / 30m            | 硬校验对账 COMPLETE，长短款未处理时自动冻结打款                | #T_SETTLE @ref(@batch_dag#B_SETTLE, @daily_schedule#TL_SETTLE)
+  | 日终批处理 | T_RPT  | [前序]   | 经营日报聚合         | 每日 06:00-09:00 / 15m            | 汇总 GMV 与履约时效，09:00 前输出经营报表                      | #T_RPT    @ref(@batch_dag#B_RPT, @daily_schedule#TL_RPT)
+}
+
+doc arch_notes "架构关键判断与风险提示" {
+  row(cols: "1fr 1fr", gap: 12) {
+    chart preset_effort "方案总工量对比" {
+      source: graph(checkout_flow)
+      kind: preset_compare
+      stack_by: [新开发, 微调, 复用]
+      baseline: "轻量基线"
+      unit: "工量分"
+    }
+
+    chart decision_effort "逐决策分支影响拆解" {
+      source: graph(checkout_flow)
+      kind: decision_breakdown
+      stack_by: [新开发, 微调, 复用]
+      unit: "工量分"
+    }
+  }
+
+  callout info "总体演进原则：主链强一致 + 履约/检索/审计异步解耦" {
+    """
+    核心交易链路聚焦 @checkout_flow#N_ORD 与 @checkout_flow#N_PAY_UNIFIED / @checkout_flow#N_PAY_SPLIT 强一致落库；履约、检索与审计全部经 @checkout_flow#N_MQ 异步解耦，数据模型详见 @er_model#orders。
+    """
+  }
+
+  when (payment_mode == split) {
+    callout warn "多主体分账模式风控提示" {
+      """
+      已切换至「多主体分账清算」，需在 @batch_dag#B_RECON 增加分账子单核对规则，并在 @batch_dag#B_SETTLE 启用差异自动冻结机制。
+      """
+    }
+  }
+
+  when (search_backend == db) {
+    callout warn "只读从库查询性能边界提醒" {
+      """
+      当前选择直接查询只读从库，高并发多条件组合筛选可能引发慢查询；建议在大促前评估切换至 Elasticsearch 检索集群。
+      """
+    }
+  }
+
+  when (payment_mode == unified && search_backend == es && enable_audit_stream == true) {
+    callout tip "当前处于推荐演进基线" {
+      """
+      统一收单 + ES 异步检索 + 全链路分区审计兼顾交付周期、查询性能与合规可追溯性。
+      """
+    }
+  }
+}

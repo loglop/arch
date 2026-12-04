@@ -1,0 +1,107 @@
+@import "tailwindcss";
+@import "@xyflow/react/dist/style.css";
+
+@custom-variant hover (&:hover);
+
+:root {
+  --arch-canvas: #f3f5f8;
+  --arch-surface: #ffffff;
+  --arch-surface-subtle: #f8fafc;
+  --arch-surface-muted: #f1f4f9;
+  --arch-border: #e4e8f0;
+  --arch-border-strong: #cbd3e0;
+  --arch-ink: #0f172a;
+  --arch-ink-secondary: #334155;
+  --arch-ink-muted: #475569;
+  --arch-ink-subtle: #64748b;
+  --arch-accent: #1d4ed8;
+  --arch-accent-hover: #1e40af;
+  --arch-accent-soft: #eff6ff;
+  --arch-ease: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  background-color: var(--arch-canvas);
+  color: var(--arch-ink);
+  font-family: "Inter", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+body {
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Subtle architectural scrollbar */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #cbd5e1 transparent;
+}
+
+/* Crisp React Flow drafting board overrides */
+.react-flow__background {
+  background-color: var(--arch-canvas);
+}
+
+.react-flow__controls {
+  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.08);
+  border: 1px solid var(--arch-border);
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+.react-flow__controls-button {
+  background: #ffffff;
+  border-bottom: 1px solid var(--arch-border);
+  color: #334155;
+}
+
+.react-flow__controls-button:hover {
+  background: #f1f5f9;
+}
+
+.react-flow__edge-textbg {
+  rx: 5;
+  ry: 5;
+}
+
+.react-flow__node-archNode,
+.react-flow__node-archGroup {
+  cursor: pointer;
+}
+
+/* Doc 通用响应式分栏容器：宽容器按 DSL cols 并排，窄容器自动折回单列 */
+.arch-doc-canvas {
+  container-type: inline-size;
+}
+
+.arch-doc-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: stretch;
+}
+
+@container (min-width: 720px) {
+  .arch-doc-row {
+    grid-template-columns: var(--doc-row-cols, repeat(2, minmax(0, 1fr)));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

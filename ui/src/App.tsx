@@ -1,0 +1,2458 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Dialog } from '@base-ui/react/dialog';
+import { Menu } from '@base-ui/react/menu';
+import { Tooltip } from '@base-ui/react/tooltip';
+import {
+  ArrowsClockwise,
+  BookmarkSimple,
+  CaretDown,
+  ChatCircleDots,
+  Check,
+  CheckCircle,
+  CircleNotch,
+  Compass,
+  DotsThree,
+  DownloadSimple,
+  FileArchive,
+  FileCode,
+  FloppyDisk,
+  FolderOpen,
+  FolderPlus,
+  Layout,
+  PencilSimple,
+  Plus,
+  ShieldCheck,
+  SidebarSimple,
+  SignOut,
+  Sparkle,
+  Translate,
+  Trash,
+  TreeStructure,
+  UploadSimple,
+  WarningCircle,
+  X,
+} from '@phosphor-icons/react';
+import type {
+  CommentTarget,
+  DecisionValue,
+  DiscoveredWorkspace,
+  FocusRequest,
+  PresetDef,
+  RecentWorkspace,
+  RefTarget,
+  SavedWorkbenchLayout,
+  ServerCapabilities,
+  TableRefFilter,
+  ViewIr,
+  WorkspaceBundle,
+  WorkspaceState,
+} from './types/arch';
+import {
+  archApi,
+  downloadBase64File,
+  downloadText,
+  isStandaloneMode,
+  standaloneHelpers,
+  subscribeWorkspaceEvents,
+  type StandaloneSourceInfo,
+} from './lib/api';
+import { enforceConfirmedDecisions, evalCondition, findDocBlock } from './lib/eval';
+import { useI18n } from './lib/i18n';
+import { GraphCanvas } from './components/GraphCanvas';
+import { ErCanvas } from './components/ErCanvas';
+import { DocView, SequenceView, TableView, TimelineView } from './components/RichDiagrams';
+import { StudioSidebar } from './components/StudioSidebar';
+import { InspectorDrawer, type DrawerMode } from './components/InspectorDrawer';
+import { ServerFolderBrowserDialog } from './components/ServerFolderBrowserDialog';
+import {
+  activateTabInTree,
+  buildTreeFromView,
+  closePaneInTree,
+  closeTabInTree,
+  collectAllLeaves,
+  createSinglePaneTree,
+  findPaneById,
+  makeTab,
+  moveOrSplitTabInTree,
+  openTabInTree,
+  sanitizeSplitTree,
+  SplitWorkbench,
+  updateSplitRatio,
+  type DropZone,
+  type SplitNode,
+  type WorkbenchItemKind,
+  type WorkbenchTab,
+} from './components/SplitWorkbench';
+
+const TEMP_LAYOUT_STORAGE_PREFIX = 'arch.tempLayout.v1:';
+
+interface StoredTempLayout {
+  version: 1;
+  tree: SplitNode;
+  activePaneId: string | null;
+  activeLayoutId: string | null;
+  updatedAt: string;
+}
+
+function resolveWorkspaceLayoutKey(
+  workspacePath: string | null | undefined,
+  b: WorkspaceBundle
+): string {
+  const trimmed = workspacePath?.trim();
+  return trimmed && trimmed.length > 0 ? trimmed : `title:${b.ir.meta.title}`;
+}
+
+/** 从浏览器 localStorage 读取当前工作区上次临时布局，并按最新 IR 清洗失效页签。 */
+function loadTempLayoutForBundle(
+  b: WorkspaceBundle,
+  workspaceKey: string | null
+): {
+  tree: SplitNode;
+  activePaneId: string | null;
+  layoutId: string | null;
+} | null {
+  if (typeof window === 'undefined' || !workspaceKey) return null;
+  try {
+    const raw = window.localStorage.getItem(`${TEMP_LAYOUT_STORAGE_PREFIX}${workspaceKey}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<StoredTempLayout>;
+    if (!parsed || parsed.version !== 1 || !parsed.tree) return null;
+    const sanitized = sanitizeSplitTree(parsed.tree, b.ir);
+    if (!sanitized) return null;
+    const paneId =
+      (parsed.activePaneId && findPaneById(sanitized, parsed.activePaneId)?.id) ??
+      collectAllLeaves(sanitized)[0]?.id ??
+      null;
+    let layoutId: string | null = null;
+    if (typeof parsed.activeLayoutId === 'string') {
+      if (parsed.activeLayoutId.startsWith('dsl:')) {
+        const viewId = parsed.activeLayoutId.slice(4);
+        if (b.ir.views.some((v) => v.id === viewId)) layoutId = parsed.activeLayoutId;
+      } else if ((b.state.savedLayouts ?? []).some((l) => l.id === parsed.activeLayoutId)) {
+        layoutId = parsed.activeLayoutId;
+      }
+    }
+    return { tree: sanitized, activePaneId: paneId, layoutId };
+  } catch {
+    return null;
+  }
+}
+
+/** 将当前分屏工作台状态持久化为临时布局，刷新后自动恢复且不污染 .arch/state.json。 */
+function saveTempLayout(
+  workspaceKey: string | null,
+  tree: SplitNode | null,
+  activePaneId: string | null,
+  activeLayoutId: string | null
+): void {
+  if (typeof window === 'undefined' || !workspaceKey || !tree) return;
+  try {
+    const payload: StoredTempLayout = {
+      version: 1,
+      tree,
+      activePaneId,
+      activeLayoutId,
+      updatedAt: new Date().toISOString(),
+    };
+    window.localStorage.setItem(
+      `${TEMP_LAYOUT_STORAGE_PREFIX}${workspaceKey}`,
+      JSON.stringify(payload)
+    );
+  } catch {
+    // 忽略无痕模式或配额受限导致的存储异常
+  }
+}
+
+function initialWorkbenchForBundle(
+  b: WorkspaceBundle,
+  workspaceKey: string | null = null
+): {
+  tree: SplitNode | null;
+  activePaneId: string | null;
+  layoutId: string | null;
+} {
+  const restored = loadTempLayoutForBundle(b, workspaceKey);
+  if (restored) {
+    return restored;
+  }
+  const saved = b.state.savedLayouts ?? [];
+  if (b.state.activeLayoutId) {
+    const matched = saved.find((l) => l.id === b.state.activeLayoutId);
+    if (matched) {
+      const sanitized = sanitizeSplitTree(matched.tree, b.ir);
+      if (sanitized) {
+        const paneId =
+          (matched.activePaneId && findPaneById(sanitized, matched.activePaneId)?.id) ??
+          collectAllLeaves(sanitized)[0]?.id ??
+          null;
+        return { tree: sanitized, activePaneId: paneId, layoutId: matched.id };
+      }
+    }
+  }
+  if (b.ir.views.length > 0) {
+    const v = b.ir.views[0];
+    const res = buildTreeFromView(v);
+    return { ...res, layoutId: `dsl:${v.id}` };
+  }
+  if (b.ir.graphs.length > 0) {
+    const t = makeTab('graph', b.ir.graphs[0].id);
+    const leaf = createSinglePaneTree([t], t.id);
+    return { tree: leaf, activePaneId: leaf.id, layoutId: null };
+  }
+  if (b.ir.tables.length > 0) {
+    const t = makeTab('table', b.ir.tables[0].id);
+    const leaf = createSinglePaneTree([t], t.id);
+    return { tree: leaf, activePaneId: leaf.id, layoutId: null };
+  }
+  if (b.ir.docs.length > 0) {
+    const t = makeTab('doc', b.ir.docs[0].id);
+    const leaf = createSinglePaneTree([t], t.id);
+    return { tree: leaf, activePaneId: leaf.id, layoutId: null };
+  }
+  return { tree: null, activePaneId: null, layoutId: null };
+}
+
+export function App() {
+  const { locale, toggleLocale, t } = useI18n();
+  const standalone = isStandaloneMode();
+  const hasFsa = standalone && standaloneHelpers.hasFileSystemAccess();
+  const [bundle, setBundle] = useState<WorkspaceBundle | null>(null);
+  const [recent, setRecent] = useState<RecentWorkspace[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [busyAction, setBusyAction] = useState(false);
+  const [exportingZip, setExportingZip] = useState(false);
+  const [refreshingLocal, setRefreshingLocal] = useState(false);
+  const [standaloneSource, setStandaloneSource] = useState<StandaloneSourceInfo | null>(null);
+  const [standaloneInitDialog, setStandaloneInitDialog] = useState(false);
+  const [standaloneInitTitle, setStandaloneInitTitle] = useState('');
+  const [dragOverHub, setDragOverHub] = useState(false);
+  const folderInputRef = useRef<HTMLInputElement | null>(null);
+
+  // IDE Split Workbench state
+  const [splitTree, setSplitTree] = useState<SplitNode | null>(null);
+  const [activePaneId, setActivePaneId] = useState<string | null>(null);
+  const [activeLayoutId, setActiveLayoutId] = useState<string | null>(null);
+  // 记录当前 splitTree 归属的工作区键，防止切换工作区时串写旧树到新工作区
+  const layoutWorkspaceKeyRef = useRef<string | null>(null);
+  const latestTempLayoutRef = useRef<{
+    tree: SplitNode | null;
+    activePaneId: string | null;
+    activeLayoutId: string | null;
+  }>({ tree: null, activePaneId: null, activeLayoutId: null });
+  latestTempLayoutRef.current = { tree: splitTree, activePaneId, activeLayoutId };
+
+  // Selection & Inspector / All Comments Drawer
+  const [selectedTarget, setSelectedTarget] = useState<CommentTarget | null>(null);
+  const [tableRefFilters, setTableRefFilters] = useState<Record<string, TableRefFilter>>({});
+  const [focusRequest, setFocusRequest] = useState<FocusRequest | null>(null);
+  const [showResolved, setShowResolved] = useState(false);
+  const [toast, setToast] = useState<{ kind: 'info' | 'err'; text: string } | null>(null);
+
+  // Chrome visibility
+  const [sidebarOpen, setSidebarOpen] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
+  );
+  const [inspectorOpen, setInspectorOpen] = useState(false);
+  const [drawerMode, setDrawerMode] = useState<DrawerMode>('comments');
+  const [showWorkspaceHub, setShowWorkspaceHub] = useState(false);
+
+  // Modals & server directory browser
+  const [activeWorkspacePath, setActiveWorkspacePath] = useState<string | null>(null);
+  const [capabilities, setCapabilities] = useState<ServerCapabilities | null>(null);
+  const [browserDialog, setBrowserDialog] = useState<{
+    open: boolean;
+    tab: 'discover' | 'browse';
+  }>({ open: false, tab: 'discover' });
+  const [hubDiscovered, setHubDiscovered] = useState<DiscoveredWorkspace[] | null>(null);
+  const [loadingHubDiscover, setLoadingHubDiscover] = useState(false);
+  const [openDialog, setOpenDialog] = useState(false);
+  const [openPathInput, setOpenPathInput] = useState('');
+  const [saveLayoutDialog, setSaveLayoutDialog] = useState(false);
+  const [saveLayoutName, setSaveLayoutName] = useState('');
+  const [renameLayoutTarget, setRenameLayoutTarget] = useState<SavedWorkbenchLayout | null>(null);
+  const [renameLayoutDraft, setRenameLayoutDraft] = useState('');
+  const [sourceDialog, setSourceDialog] = useState<{
+    open: boolean;
+    file: string;
+    content: string;
+  }>({
+    open: false,
+    file: '',
+    content: '',
+  });
+
+  const notify = useCallback((text: string, kind: 'info' | 'err' = 'info') => {
+    setToast({ kind, text });
+    window.setTimeout(() => {
+      setToast((cur) => (cur?.text === text ? null : cur));
+    }, 3200);
+  }, []);
+
+  const refresh = useCallback(
+    async (silent = false) => {
+      if (!silent) setLoading(true);
+      try {
+        const [wsList, cur] = await Promise.all([archApi.listWorkspaces(), archApi.getCurrent()]);
+        setRecent(wsList.recent);
+        setActiveWorkspacePath(wsList.active);
+        if (wsList.capabilities) {
+          setCapabilities(wsList.capabilities);
+        }
+        if (standalone) {
+          const info = await standaloneHelpers.getSourceInfo();
+          setStandaloneSource(info);
+        }
+        if (cur && !cur.empty && cur.ir) {
+          const wsKey = resolveWorkspaceLayoutKey(wsList.active, cur);
+          setBundle(cur);
+          setSplitTree((prev) => {
+            if (prev && layoutWorkspaceKeyRef.current === wsKey) return prev;
+            const init = initialWorkbenchForBundle(cur, wsKey);
+            layoutWorkspaceKeyRef.current = wsKey;
+            setActivePaneId(init.activePaneId);
+            setActiveLayoutId(init.layoutId);
+            return init.tree;
+          });
+        } else {
+          layoutWorkspaceKeyRef.current = null;
+          setBundle(null);
+        }
+      } catch (e) {
+        notify(e instanceof Error ? e.message : String(e), 'err');
+      } finally {
+        setLoading(false);
+      }
+    },
+    [notify, standalone]
+  );
+
+  useEffect(() => {
+    if (!standalone || !folderInputRef.current) return;
+    folderInputRef.current.setAttribute('webkitdirectory', '');
+    folderInputRef.current.setAttribute('directory', '');
+  }, [standalone]);
+
+  useEffect(() => {
+    refresh();
+    return subscribeWorkspaceEvents(() => {
+      refresh(true);
+    });
+  }, [refresh]);
+
+  // 自动记忆临时分屏布局（防抖落盘 + 页面离开前同步刷盘，刷新不丢）
+  useEffect(() => {
+    const wsKey = layoutWorkspaceKeyRef.current;
+    if (!wsKey || !splitTree) return;
+    const timer = window.setTimeout(() => {
+      saveTempLayout(wsKey, splitTree, activePaneId, activeLayoutId);
+    }, 150);
+    return () => window.clearTimeout(timer);
+  }, [splitTree, activePaneId, activeLayoutId]);
+
+  useEffect(() => {
+    const flushTempLayout = () => {
+      const wsKey = layoutWorkspaceKeyRef.current;
+      const cur = latestTempLayoutRef.current;
+      saveTempLayout(wsKey, cur.tree, cur.activePaneId, cur.activeLayoutId);
+    };
+    window.addEventListener('pagehide', flushTempLayout);
+    window.addEventListener('beforeunload', flushTempLayout);
+    return () => {
+      window.removeEventListener('pagehide', flushTempLayout);
+      window.removeEventListener('beforeunload', flushTempLayout);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (bundle && !showWorkspaceHub) return;
+    let cancelled = false;
+    setLoadingHubDiscover(true);
+    archApi
+      .discoverWorkspaces()
+      .then((res) => {
+        if (!cancelled) setHubDiscovered(res.workspaces);
+      })
+      .catch(() => {
+        if (!cancelled) setHubDiscovered([]);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingHubDiscover(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [bundle, showWorkspaceHub]);
+
+  const persistState = useCallback(
+    async (nextState: WorkspaceState) => {
+      if (!bundle) return;
+      setBundle({ ...bundle, state: nextState });
+      try {
+        const updated = await archApi.saveState(nextState);
+        setBundle(updated);
+      } catch (e) {
+        notify(e instanceof Error ? e.message : String(e), 'err');
+      }
+    },
+    [bundle, notify]
+  );
+
+  const handleChangeDecision = useCallback(
+    (id: string, value: DecisionValue) => {
+      if (!bundle) return;
+      // 已定案(confirmed)决策锁定不可修改
+      const dec = bundle.ir.decisions.find((d) => d.id === id);
+      if (dec?.status === 'confirmed') return;
+      persistState({
+        ...bundle.state,
+        activePreset: null,
+        decisions: enforceConfirmedDecisions(bundle.ir, { ...bundle.state.decisions, [id]: value }),
+      });
+    },
+    [bundle, persistState]
+  );
+
+  const handleApplyPreset = useCallback(
+    (preset: PresetDef) => {
+      if (!bundle) return;
+      persistState({
+        ...bundle.state,
+        activePreset: preset.name,
+        decisions: enforceConfirmedDecisions(bundle.ir, {
+          ...bundle.state.decisions,
+          ...preset.values,
+        }),
+      });
+      notify(t('toast.presetApplied', { name: preset.name }));
+    },
+    [bundle, persistState, notify, t]
+  );
+
+  const handleToggleRenderMode = useCallback(
+    (mode: 'ghost' | 'clean') => {
+      if (!bundle) return;
+      persistState({ ...bundle.state, renderMode: mode });
+    },
+    [bundle, persistState]
+  );
+
+  const handleSelectTarget = useCallback((t: CommentTarget | null) => {
+    setSelectedTarget(t);
+  }, []);
+
+  const handleInspectTarget = useCallback((t: CommentTarget) => {
+    setSelectedTarget(t);
+    setDrawerMode('inspect');
+    setInspectorOpen(true);
+  }, []);
+
+  useEffect(() => {
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key !== 'Escape') return;
+      const tag = (ev.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      setSelectedTarget(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  const handleOpenWorkbenchItem = useCallback(
+    (kind: WorkbenchItemKind, targetId: string) => {
+      const tab = makeTab(kind, targetId);
+      setSplitTree((prev) => {
+        const res = openTabInTree(prev, activePaneId, tab);
+        setActivePaneId(res.activePaneId);
+        return res.tree;
+      });
+    },
+    [activePaneId]
+  );
+
+  const handleOpenViewPreset = useCallback(
+    (view: ViewIr) => {
+      const res = buildTreeFromView(view);
+      setSplitTree(res.tree);
+      setActivePaneId(res.activePaneId);
+      setActiveLayoutId(`dsl:${view.id}`);
+      if (bundle && bundle.state.activeLayoutId) {
+        persistState({ ...bundle.state, activeLayoutId: null });
+      }
+    },
+    [bundle, persistState]
+  );
+
+  const handleRequestSaveLayout = useCallback(() => {
+    if (!bundle || !splitTree) return;
+    const saved = bundle.state.savedLayouts ?? [];
+    const curSaved = saved.find((l) => l.id === activeLayoutId);
+    setSaveLayoutName(
+      curSaved ? curSaved.name : t('dialog.defaultLayoutName', { index: saved.length + 1 })
+    );
+    setSaveLayoutDialog(true);
+  }, [bundle, splitTree, activeLayoutId, t]);
+
+  const handleConfirmSaveLayout = useCallback(async () => {
+    if (!bundle || !splitTree) return;
+    const trimmed = saveLayoutName.trim();
+    if (!trimmed) return;
+    const existing = bundle.state.savedLayouts ?? [];
+    const matched = existing.find((l) => l.name === trimmed);
+    const id = matched ? matched.id : `layout_${Date.now().toString(36)}`;
+    const entry: SavedWorkbenchLayout = {
+      id,
+      name: trimmed,
+      updatedAt: new Date().toISOString(),
+      tree: splitTree,
+      activePaneId,
+    };
+    const nextLayouts = matched
+      ? existing.map((l) => (l.id === matched.id ? entry : l))
+      : [...existing, entry];
+
+    setActiveLayoutId(id);
+    setSaveLayoutDialog(false);
+    await persistState({
+      ...bundle.state,
+      activeLayoutId: id,
+      savedLayouts: nextLayouts,
+    });
+    notify(
+      matched
+        ? t('toast.layoutUpdated', { name: trimmed })
+        : t('toast.layoutSaved', { name: trimmed })
+    );
+  }, [bundle, splitTree, saveLayoutName, activePaneId, persistState, notify, t]);
+
+  const handleOverwriteSavedLayout = useCallback(
+    async (layout: SavedWorkbenchLayout) => {
+      if (!bundle || !splitTree) return;
+      const existing = bundle.state.savedLayouts ?? [];
+      const updated: SavedWorkbenchLayout = {
+        ...layout,
+        updatedAt: new Date().toISOString(),
+        tree: splitTree,
+        activePaneId,
+      };
+      setActiveLayoutId(layout.id);
+      await persistState({
+        ...bundle.state,
+        activeLayoutId: layout.id,
+        savedLayouts: existing.map((l) => (l.id === layout.id ? updated : l)),
+      });
+      notify(t('toast.layoutOverwritten', { name: layout.name }));
+    },
+    [bundle, splitTree, activePaneId, persistState, notify, t]
+  );
+
+  const handleOpenSavedLayout = useCallback(
+    async (layout: SavedWorkbenchLayout) => {
+      if (!bundle) return;
+      const sanitized = sanitizeSplitTree(layout.tree, bundle.ir);
+      if (!sanitized) {
+        notify(t('toast.layoutTabsMissing', { name: layout.name }), 'err');
+        return;
+      }
+      const nextPane =
+        (layout.activePaneId && findPaneById(sanitized, layout.activePaneId)?.id) ??
+        collectAllLeaves(sanitized)[0]?.id ??
+        null;
+      setSplitTree(sanitized);
+      setActivePaneId(nextPane);
+      setActiveLayoutId(layout.id);
+      await persistState({
+        ...bundle.state,
+        activeLayoutId: layout.id,
+      });
+      notify(t('toast.layoutOpened', { name: layout.name }));
+    },
+    [bundle, persistState, notify, t]
+  );
+
+  const handleRenameSavedLayout = useCallback(
+    async (layout: SavedWorkbenchLayout, nextName: string) => {
+      if (!bundle) return;
+      const trimmed = nextName.trim();
+      if (!trimmed || trimmed === layout.name) return;
+      const existing = bundle.state.savedLayouts ?? [];
+      if (existing.some((l) => l.id !== layout.id && l.name === trimmed)) {
+        notify(t('toast.layoutDuplicate', { name: trimmed }), 'err');
+        return;
+      }
+      const nextLayouts = existing.map((l) =>
+        l.id === layout.id
+          ? { ...l, name: trimmed, updatedAt: new Date().toISOString() }
+          : l
+      );
+      await persistState({
+        ...bundle.state,
+        savedLayouts: nextLayouts,
+      });
+      notify(t('toast.layoutRenamed', { name: trimmed }));
+    },
+    [bundle, persistState, notify, t]
+  );
+
+  const handleDeleteSavedLayout = useCallback(
+    async (layout: SavedWorkbenchLayout) => {
+      if (!bundle) return;
+      const nextLayouts = (bundle.state.savedLayouts ?? []).filter((l) => l.id !== layout.id);
+      const nextActive = bundle.state.activeLayoutId === layout.id ? null : bundle.state.activeLayoutId;
+      if (activeLayoutId === layout.id) setActiveLayoutId(null);
+      await persistState({
+        ...bundle.state,
+        activeLayoutId: nextActive,
+        savedLayouts: nextLayouts,
+      });
+      notify(t('toast.layoutDeleted', { name: layout.name }));
+    },
+    [bundle, activeLayoutId, persistState, notify, t]
+  );
+
+  const handleOpenTableFilter = useCallback(
+    (filter: TableRefFilter) => {
+      if (!bundle) return;
+      const tab = makeTab('table', filter.tableId);
+      setSplitTree((prev) => {
+        // 多分屏时优先在非源图谱所在分屏打开表格，避免覆盖正在查看的流程图
+        const leaves = collectAllLeaves(prev);
+        const sourceTabId = `graph:${filter.diagram}`;
+        const preferredPane =
+          leaves.find((l) => l.tabs.some((t) => t.id === tab.id)) ??
+          leaves.find((l) => !l.tabs.some((t) => t.id === sourceTabId)) ??
+          (activePaneId ? findPaneById(prev, activePaneId) : null);
+        const res = openTabInTree(prev, preferredPane?.id ?? activePaneId, tab);
+        setActivePaneId(res.activePaneId);
+        return res.tree;
+      });
+      setTableRefFilters((prev) => ({ ...prev, [filter.tableId]: filter }));
+      setSelectedTarget({ kind: 'node', diagram: filter.diagram, id: filter.nodeId });
+    },
+    [bundle, activePaneId]
+  );
+
+  const handleClearTableRefFilter = useCallback((tableId: string) => {
+    setTableRefFilters((prev) => {
+      if (!(tableId in prev)) return prev;
+      const next = { ...prev };
+      delete next[tableId];
+      return next;
+    });
+  }, []);
+
+  const handleJumpRef = useCallback(
+    (ref: RefTarget) => {
+      if (!bundle) return;
+      const { ir } = bundle;
+      let kind: WorkbenchItemKind | null = null;
+      if (ir.graphs.some((g) => g.id === ref.diagram)) kind = 'graph';
+      else if (ir.timelines.some((t) => t.id === ref.diagram)) kind = 'timeline';
+      else if (ir.ers.some((e) => e.id === ref.diagram)) kind = 'er';
+      else if (ir.sequences.some((s) => s.id === ref.diagram)) kind = 'sequence';
+      else if (ir.tables.some((t) => t.id === ref.diagram)) kind = 'table';
+      else if (ir.docs.some((d) => d.id === ref.diagram)) kind = 'doc';
+
+      if (!kind) {
+        notify(t('toast.refNotFound', { diagram: ref.diagram }), 'err');
+        return;
+      }
+
+      handleOpenWorkbenchItem(kind, ref.diagram);
+      if (ref.element) {
+        if (kind === 'graph' || kind === 'er') {
+          setSelectedTarget({ kind: 'node', diagram: ref.diagram, id: ref.element });
+          setFocusRequest((prev) => ({
+            diagram: ref.diagram,
+            kind: 'node',
+            id: ref.element!,
+            seq: (prev?.seq ?? 0) + 1,
+          }));
+        } else if (kind === 'table') {
+          setSelectedTarget({ kind: 'table_row', table: ref.diagram, rowId: ref.element });
+        } else if (kind === 'doc') {
+          setSelectedTarget({ kind: 'doc_block', doc: ref.diagram, blockId: ref.element });
+        } else {
+          setSelectedTarget({ kind: 'node', diagram: ref.diagram, id: ref.element });
+        }
+      }
+    },
+    [bundle, handleOpenWorkbenchItem, notify, t]
+  );
+
+  /** 根据评论目标切换对应视图 Tab 并聚焦到目标元素（位于隐藏分支时自动切至对比态）。 */
+  const handleLocateCommentTarget = useCallback(
+    (target: CommentTarget) => {
+      if (!bundle) return;
+      const { ir, state } = bundle;
+      const decisions = state.decisions;
+      let isHiddenInClean = false;
+
+      if (target.kind === 'table_row') {
+        handleOpenWorkbenchItem('table', target.table);
+        const tb = ir.tables.find((t) => t.id === target.table);
+        const row = tb?.rows.find((r) => r.id === target.rowId);
+        if (row && !evalCondition(row.when, decisions)) isHiddenInClean = true;
+        setSelectedTarget(target);
+      } else if (target.kind === 'doc_block') {
+        handleOpenWorkbenchItem('doc', target.doc);
+        const doc = ir.docs.find((d) => d.id === target.doc);
+        const blk = findDocBlock(doc?.blocks, target.blockId);
+        if (blk && !evalCondition(blk.when, decisions)) isHiddenInClean = true;
+        setSelectedTarget(target);
+      } else if (target.kind === 'decision') {
+        setSelectedTarget(target);
+        notify(t('toast.decisionSelected', { id: target.id }));
+        return;
+      } else if (target.kind === 'group') {
+        handleOpenWorkbenchItem('graph', target.diagram);
+        const g = ir.graphs.find((x) => x.id === target.diagram);
+        const grp = g?.groups.find((x) => x.id === target.id);
+        if (grp && !evalCondition(grp.when, decisions)) isHiddenInClean = true;
+        setSelectedTarget(target);
+        setFocusRequest((prev) => ({
+          diagram: target.diagram,
+          kind: 'group',
+          id: target.id,
+          seq: (prev?.seq ?? 0) + 1,
+        }));
+      } else if (target.kind === 'edge') {
+        handleOpenWorkbenchItem('graph', target.diagram);
+        const g = ir.graphs.find((x) => x.id === target.diagram);
+        const edge = g?.edges.find((e) => e.from === target.from && e.to === target.to);
+        if (edge && !evalCondition(edge.when, decisions)) isHiddenInClean = true;
+        setSelectedTarget(target);
+        setFocusRequest((prev) => ({
+          diagram: target.diagram,
+          kind: 'edge',
+          id: `${target.from}->${target.to}`,
+          edgeFrom: target.from,
+          edgeTo: target.to,
+          seq: (prev?.seq ?? 0) + 1,
+        }));
+      } else if (target.kind === 'canvas') {
+        handleOpenWorkbenchItem('graph', target.diagram);
+        setSelectedTarget(target);
+        setFocusRequest((prev) => ({
+          diagram: target.diagram,
+          kind: 'canvas',
+          id: target.group ?? 'canvas',
+          x: target.x,
+          y: target.y,
+          seq: (prev?.seq ?? 0) + 1,
+        }));
+      } else if (target.kind === 'node') {
+        let kind: WorkbenchItemKind | null = null;
+        const g = ir.graphs.find((x) => x.id === target.diagram);
+        if (g) {
+          kind = 'graph';
+          const n = g.nodes.find((x) => x.id === target.id);
+          if (n && !evalCondition(n.when, decisions)) isHiddenInClean = true;
+        } else {
+          const er = ir.ers.find((x) => x.id === target.diagram);
+          if (er) {
+            kind = 'er';
+            const ent = er.entities.find((x) => x.id === target.id);
+            if (ent && !evalCondition(ent.when, decisions)) isHiddenInClean = true;
+          } else if (ir.timelines.some((t) => t.id === target.diagram)) {
+            kind = 'timeline';
+          } else if (ir.sequences.some((s) => s.id === target.diagram)) {
+            kind = 'sequence';
+          }
+        }
+        if (!kind) {
+          notify(t('toast.commentDiagramNotFound', { diagram: target.diagram }), 'err');
+          return;
+        }
+        handleOpenWorkbenchItem(kind, target.diagram);
+        setSelectedTarget(target);
+        if (kind === 'graph' || kind === 'er') {
+          setFocusRequest((prev) => ({
+            diagram: target.diagram,
+            kind: 'node',
+            id: target.id,
+            seq: (prev?.seq ?? 0) + 1,
+          }));
+        }
+      }
+
+      if (isHiddenInClean && state.renderMode === 'clean') {
+        persistState({ ...state, renderMode: 'ghost' });
+        notify(t('toast.switchedToGhostForLocate'));
+      }
+    },
+    [bundle, handleOpenWorkbenchItem, persistState, notify, t]
+  );
+
+  const applyOpenedBundle = useCallback(
+    async (next: WorkspaceBundle, fallbackPath?: string | null) => {
+      const wsList = await archApi.listWorkspaces();
+      const wsKey = resolveWorkspaceLayoutKey(wsList.active ?? fallbackPath, next);
+      layoutWorkspaceKeyRef.current = wsKey;
+      setBundle(next);
+      const init = initialWorkbenchForBundle(next, wsKey);
+      setSplitTree(init.tree);
+      setActivePaneId(init.activePaneId);
+      setActiveLayoutId(init.layoutId);
+      setSelectedTarget(null);
+      setTableRefFilters({});
+      setInspectorOpen(false);
+      setShowWorkspaceHub(false);
+      setOpenDialog(false);
+      setRecent(wsList.recent);
+      setActiveWorkspacePath(wsList.active);
+      if (wsList.capabilities) setCapabilities(wsList.capabilities);
+      if (standalone) {
+        const info = await standaloneHelpers.getSourceInfo();
+        setStandaloneSource(info);
+      }
+    },
+    [standalone]
+  );
+
+  const handleRemoveRecent = async (path: string, ev: React.MouseEvent) => {
+    ev.stopPropagation();
+    ev.preventDefault();
+    try {
+      const res = await archApi.removeRecentWorkspace(path);
+      setRecent(res.recent);
+      notify(t('toast.recentRemoved'));
+    } catch (e) {
+      notify(e instanceof Error ? e.message : String(e), 'err');
+    }
+  };
+
+  const handleOpenPath = async (path: string) => {
+    setBusyAction(true);
+    try {
+      const next = await archApi.openWorkspace(path);
+      await applyOpenedBundle(next, path);
+      notify(t('toast.workspaceOpened', { title: next.ir.meta.title }));
+    } catch (e) {
+      notify(e instanceof Error ? e.message : String(e), 'err');
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const handleInitPath = async (path: string, title: string) => {
+    setBusyAction(true);
+    try {
+      const next = await archApi.initWorkspace(path, title);
+      await applyOpenedBundle(next, path);
+      notify(t('toast.workspaceInited', { title: next.ir.meta.title }));
+    } catch (e) {
+      notify(e instanceof Error ? e.message : String(e), 'err');
+      throw e;
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const handleTriggerFolderInput = () => {
+    const input = folderInputRef.current;
+    if (!input) return;
+    input.value = '';
+    input.click();
+  };
+
+  const handleFolderInputChange = async (ev: React.ChangeEvent<HTMLInputElement>) => {
+    const files = ev.target.files;
+    if (!files || files.length === 0) return;
+    setBusyAction(true);
+    try {
+      const next = await standaloneHelpers.openFileList(files);
+      await applyOpenedBundle(next);
+      notify(t('toast.workspaceOpened', { title: next.ir.meta.title }));
+    } catch (e) {
+      notify(e instanceof Error ? e.message : String(e), 'err');
+    } finally {
+      setBusyAction(false);
+      ev.target.value = '';
+    }
+  };
+
+  const handleDropStandaloneFolder = async (ev: React.DragEvent<HTMLDivElement>) => {
+    ev.preventDefault();
+    setDragOverHub(false);
+    if (!standalone) return;
+    setBusyAction(true);
+    try {
+      const next = await standaloneHelpers.openDataTransfer(ev.dataTransfer);
+      await applyOpenedBundle(next);
+      notify(t('toast.workspaceOpened', { title: next.ir.meta.title }));
+    } catch (e) {
+      notify(e instanceof Error ? e.message : String(e), 'err');
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const handleInitStandaloneLocal = async () => {
+    const title = standaloneInitTitle.trim() || 'New Arch Spec';
+    setBusyAction(true);
+    try {
+      const res = await standaloneHelpers.initLocalFolder(title);
+      setStandaloneInitDialog(false);
+      setStandaloneInitTitle('');
+      if (!res.cancelled && res.ir) {
+        await applyOpenedBundle(res);
+        notify(t('toast.workspaceInited', { title: res.ir.meta.title }));
+      }
+    } catch (e) {
+      notify(e instanceof Error ? e.message : String(e), 'err');
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const handleRefreshStandaloneLocal = async () => {
+    if (!standalone || refreshingLocal) return;
+    setRefreshingLocal(true);
+    try {
+      const ok = await standaloneHelpers.refreshLocalWorkspace();
+      if (ok) {
+        await refresh(true);
+        notify(t('standalone.localRefreshed'));
+      }
+    } catch (e) {
+      notify(e instanceof Error ? e.message : String(e), 'err');
+    } finally {
+      setRefreshingLocal(false);
+    }
+  };
+
+  const handlePickFolder = async () => {
+    if (standalone) {
+      if (!hasFsa) {
+        handleTriggerFolderInput();
+        return;
+      }
+      setBusyAction(true);
+      try {
+        const res = await archApi.pickWorkspace();
+        if (res.unsupported) {
+          notify(t('standalone.fsaUnsupported'));
+          handleTriggerFolderInput();
+          return;
+        }
+        if (!res.cancelled && res.ir) {
+          await applyOpenedBundle(res);
+          notify(t('toast.workspaceOpened', { title: res.ir.meta.title }));
+        }
+      } catch (e) {
+        notify(e instanceof Error ? e.message : String(e), 'err');
+      } finally {
+        setBusyAction(false);
+      }
+      return;
+    }
+
+    if (capabilities && !capabilities.nativePicker) {
+      setBrowserDialog({ open: true, tab: 'discover' });
+      return;
+    }
+    setBusyAction(true);
+    try {
+      const res = await archApi.pickWorkspace();
+      if (res.unsupported) {
+        setBrowserDialog({ open: true, tab: 'browse' });
+        return;
+      }
+      if (!res.cancelled && res.ir) {
+        await applyOpenedBundle(res);
+      }
+    } catch (e) {
+      notify(e instanceof Error ? e.message : String(e), 'err');
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const handleAddComment = async (target: CommentTarget, body: string) => {
+    if (!bundle) return;
+    setBusyAction(true);
+    try {
+      await archApi.addComment(target, body, bundle.state.decisions);
+      await refresh(true);
+      setSelectedTarget(target);
+      notify(
+        standalone && !standaloneSource?.writable
+          ? t('toast.commentSavedBrowser')
+          : t('toast.commentSaved')
+      );
+    } catch (e) {
+      notify(e instanceof Error ? e.message : String(e), 'err');
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const handleUpdateCommentBody = async (id: string, body: string): Promise<boolean> => {
+    setBusyAction(true);
+    try {
+      await archApi.updateComment(id, { body });
+      await refresh(true);
+      notify(t('toast.commentUpdated'));
+      return true;
+    } catch (e) {
+      notify(e instanceof Error ? e.message : String(e), 'err');
+      return false;
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const handleToggleCommentStatus = async (id: string, nextStatus: 'open' | 'resolved') => {
+    setBusyAction(true);
+    try {
+      await archApi.updateComment(id, { status: nextStatus });
+      await refresh(true);
+    } catch (e) {
+      notify(e instanceof Error ? e.message : String(e), 'err');
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const handleDeleteComment = async (id: string) => {
+    setBusyAction(true);
+    try {
+      await archApi.deleteComment(id);
+      await refresh(true);
+    } catch (e) {
+      notify(e instanceof Error ? e.message : String(e), 'err');
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const handleExportMd = async () => {
+    setBusyAction(true);
+    try {
+      const res = await archApi.exportMarkdown();
+      await downloadText(res.filename, res.markdown);
+      notify(t('toast.exportedFile', { filename: res.filename }));
+    } catch (e) {
+      notify(e instanceof Error ? e.message : String(e), 'err');
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const handleExportProjectZip = async (includeSvg = true) => {
+    setExportingZip(true);
+    try {
+      const res = await archApi.exportProjectZip({ includeSvg });
+      const saved = await downloadBase64File(res.filename, res.base64, 'application/zip');
+      if (!saved) {
+        notify(t('toast.exportCancelled'));
+        return;
+      }
+      if (res.svgCount > 0) {
+        const fb =
+          res.fallbackDiagrams.length > 0
+            ? t('toast.exportZipFallbackSuffix', { count: res.fallbackDiagrams.length })
+            : '';
+        notify(
+          t('toast.exportZipWithSvg', {
+            filename: res.filename,
+            docCount: res.docCount,
+            svgCount: res.svgCount,
+            fallback: fb,
+          })
+        );
+      } else {
+        notify(
+          t('toast.exportZipNoSvg', {
+            filename: res.filename,
+            docCount: res.docCount,
+          })
+        );
+      }
+    } catch (e) {
+      notify(e instanceof Error ? e.message : String(e), 'err');
+    } finally {
+      setExportingZip(false);
+    }
+  };
+
+  const handleOpenSource = async (relPath: string) => {
+    try {
+      const res = await archApi.readSourceFile(relPath);
+      setSourceDialog({ open: true, file: res.path, content: res.content });
+    } catch (e) {
+      notify(e instanceof Error ? e.message : String(e), 'err');
+    }
+  };
+
+  const activeMetrics = useMemo(() => {
+    if (!bundle) return [];
+    const firstView = bundle.ir.views[0];
+    return firstView ? bundle.metrics[firstView.id] ?? [] : [];
+  }, [bundle]);
+
+  const openCommentsCount = useMemo(
+    () => bundle?.comments.comments.filter((c) => c.status === 'open').length ?? 0,
+    [bundle]
+  );
+
+  const { openTabIds, activeTabId } = useMemo(() => {
+    const leaves = collectAllLeaves(splitTree);
+    const ids = new Set<string>();
+    for (const l of leaves) {
+      for (const t of l.tabs) ids.add(t.id);
+    }
+    const activeLeaf = (activePaneId ? findPaneById(splitTree, activePaneId) : null) ?? leaves[0] ?? null;
+    return { openTabIds: ids, activeTabId: activeLeaf?.activeTabId ?? null };
+  }, [splitTree, activePaneId]);
+
+  const selectedGraphNode = useMemo(() => {
+    if (!bundle || selectedTarget?.kind !== 'node') return null;
+    const g = bundle.ir.graphs.find((x) => x.id === selectedTarget.diagram);
+    const n = g?.nodes.find((x) => x.id === selectedTarget.id);
+    if (!g || !n) return null;
+    return { diagram: g.id, nodeId: n.id, title: n.title };
+  }, [bundle, selectedTarget]);
+
+  const renderTabContent = useCallback(
+    (tab: WorkbenchTab) => {
+      if (!bundle) return null;
+      const { ir, state, comments } = bundle;
+      if (tab.kind === 'graph') {
+        const g = ir.graphs.find((x) => x.id === tab.targetId);
+        if (!g) {
+          return (
+            <div className="p-6 text-[13px] text-slate-500">
+              {t('dialog.graphNotFound', { id: tab.targetId })}
+            </div>
+          );
+        }
+        return (
+          <GraphCanvas
+            graph={g}
+            ir={ir}
+            decisions={state.decisions}
+            presets={ir.presets}
+            activePreset={state.activePreset}
+            metrics={activeMetrics}
+            renderMode={state.renderMode}
+            comments={comments.comments}
+            showResolved={showResolved}
+            selectedTarget={selectedTarget}
+            focusRequest={focusRequest}
+            onSelectTarget={handleSelectTarget}
+            onInspectTarget={handleInspectTarget}
+            onJumpRef={handleJumpRef}
+            onOpenTableFilter={handleOpenTableFilter}
+            onChangeDecision={handleChangeDecision}
+            onApplyPreset={handleApplyPreset}
+            onToggleRenderMode={handleToggleRenderMode}
+          />
+        );
+      }
+      if (tab.kind === 'timeline') {
+        const t = ir.timelines.find((x) => x.id === tab.targetId);
+        return t ? (
+          <TimelineView
+            timeline={t}
+            ir={ir}
+            decisions={state.decisions}
+            renderMode={state.renderMode}
+            comments={comments.comments}
+            selectedTarget={selectedTarget}
+            onJumpRef={handleJumpRef}
+            onSelectTarget={handleSelectTarget}
+            onInspectTarget={handleInspectTarget}
+            onChangeDecision={handleChangeDecision}
+            onToggleRenderMode={handleToggleRenderMode}
+          />
+        ) : null;
+      }
+      if (tab.kind === 'er') {
+        const e = ir.ers.find((x) => x.id === tab.targetId);
+        return e ? (
+          <ErCanvas
+            er={e}
+            ir={ir}
+            decisions={state.decisions}
+            renderMode={state.renderMode}
+            comments={comments.comments}
+            selectedTarget={selectedTarget}
+            focusRequest={focusRequest}
+            onSelectTarget={handleSelectTarget}
+            onInspectTarget={handleInspectTarget}
+            onChangeDecision={handleChangeDecision}
+            onToggleRenderMode={handleToggleRenderMode}
+          />
+        ) : null;
+      }
+      if (tab.kind === 'sequence') {
+        const s = ir.sequences.find((x) => x.id === tab.targetId);
+        return s ? (
+          <SequenceView
+            sequence={s}
+            ir={ir}
+            decisions={state.decisions}
+            renderMode={state.renderMode}
+            comments={comments.comments}
+            selectedTarget={selectedTarget}
+            onJumpRef={handleJumpRef}
+            onSelectTarget={handleSelectTarget}
+            onInspectTarget={handleInspectTarget}
+            onChangeDecision={handleChangeDecision}
+            onToggleRenderMode={handleToggleRenderMode}
+          />
+        ) : null;
+      }
+      if (tab.kind === 'table') {
+        const tb = ir.tables.find((x) => x.id === tab.targetId);
+        return tb ? (
+          <TableView
+            table={tb}
+            ir={ir}
+            decisions={state.decisions}
+            renderMode={state.renderMode}
+            comments={comments.comments}
+            selectedTarget={selectedTarget}
+            selectedGraphNode={selectedGraphNode}
+            refFilter={tableRefFilters[tb.id] ?? null}
+            onJumpRef={handleJumpRef}
+            onApplyRefFilter={handleOpenTableFilter}
+            onClearRefFilter={() => handleClearTableRefFilter(tb.id)}
+            onSelectTarget={handleSelectTarget}
+            onInspectTarget={handleInspectTarget}
+            onChangeDecision={handleChangeDecision}
+            onToggleRenderMode={handleToggleRenderMode}
+          />
+        ) : null;
+      }
+      if (tab.kind === 'doc') {
+        const d = ir.docs.find((x) => x.id === tab.targetId);
+        return d ? (
+          <DocView
+            doc={d}
+            ir={ir}
+            decisions={state.decisions}
+            renderMode={state.renderMode}
+            comments={comments.comments}
+            selectedTarget={selectedTarget}
+            onJumpRef={handleJumpRef}
+            onSelectTarget={handleSelectTarget}
+            onInspectTarget={handleInspectTarget}
+            onChangeDecision={handleChangeDecision}
+            onApplyPreset={handleApplyPreset}
+            onToggleRenderMode={handleToggleRenderMode}
+          />
+        ) : null;
+      }
+      return null;
+    },
+    [
+      bundle,
+      activeMetrics,
+      showResolved,
+      selectedTarget,
+      focusRequest,
+      selectedGraphNode,
+      tableRefFilters,
+      handleSelectTarget,
+      handleInspectTarget,
+      handleJumpRef,
+      handleOpenTableFilter,
+      handleClearTableRefFilter,
+      handleChangeDecision,
+      handleApplyPreset,
+      handleToggleRenderMode,
+      t,
+    ]
+  );
+
+  if (loading) {
+    return (
+      <div className="flex h-screen flex-col bg-[#F3F5F8]">
+        <div className="flex h-12 shrink-0 items-center justify-between border-b border-slate-200 bg-white px-4">
+          <div className="flex items-center gap-3">
+            <div className="h-5 w-12 animate-pulse rounded bg-slate-200" />
+            <div className="h-5 w-48 animate-pulse rounded bg-slate-100" />
+          </div>
+          <div className="h-7 w-24 animate-pulse rounded-lg bg-slate-100" />
+        </div>
+        <div className="flex flex-1 overflow-hidden">
+          <div className="hidden w-[248px] shrink-0 border-r border-slate-200 bg-white p-4 space-y-3 lg:block">
+            <div className="h-6 w-24 animate-pulse rounded bg-slate-100" />
+            <div className="h-8 w-full animate-pulse rounded-lg bg-slate-100" />
+            <div className="h-8 w-full animate-pulse rounded-lg bg-slate-100" />
+            <div className="h-8 w-full animate-pulse rounded-lg bg-slate-100" />
+          </div>
+          <div className="flex-1 p-6">
+            <div className="h-full w-full animate-pulse rounded-xl bg-white/60" />
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const standaloneBadgeLabel =
+    standaloneSource?.mode === 'fsa-rw'
+      ? t('standalone.badgeLocalRw')
+      : standaloneSource?.mode === 'fsa-ro' || standaloneSource?.mode === 'files-ro'
+        ? t('standalone.badgeLocalRo')
+        : t('standalone.badgeBuiltIn');
+
+  return (
+    <Tooltip.Provider delay={300}>
+      <div className="flex h-screen flex-col overflow-hidden bg-[#F3F5F8] text-slate-900">
+        {standalone && (
+          <input
+            ref={folderInputRef}
+            type="file"
+            multiple
+            onChange={(ev) => void handleFolderInputChange(ev)}
+            className="hidden"
+            aria-hidden="true"
+            tabIndex={-1}
+          />
+        )}
+
+        {/* Ultra-Clean Single-Row Header (48px) */}
+        <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-slate-200 bg-white px-2.5 sm:px-3">
+          {/* Left: Outline Toggle + Wordmark + Workspace Switcher */}
+          <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden sm:gap-2">
+            {bundle && !showWorkspaceHub && (
+              <IconTooltip
+                label={sidebarOpen ? t('header.collapseOutline') : t('header.expandOutline')}
+              >
+                <button
+                  type="button"
+                  onClick={() => setSidebarOpen((v) => !v)}
+                  aria-label={sidebarOpen ? t('header.collapseOutline') : t('header.expandOutline')}
+                  aria-pressed={sidebarOpen}
+                  className={[
+                    'inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition-colors duration-150 cursor-pointer',
+                    sidebarOpen
+                      ? 'bg-slate-100 text-slate-900'
+                      : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900',
+                  ].join(' ')}
+                >
+                  <SidebarSimple size={17} weight={sidebarOpen ? 'fill' : 'regular'} aria-hidden="true" />
+                </button>
+              </IconTooltip>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setShowWorkspaceHub(true)}
+              aria-label={t('header.backToHub')}
+              className="shrink-0 rounded-md px-1 text-[16px] font-bold tracking-[-0.04em] text-slate-950 transition-colors duration-150 hover:bg-slate-100 cursor-pointer"
+            >
+              arch
+            </button>
+
+            <span className="hidden text-slate-300 select-none sm:inline">/</span>
+
+            {/* Workspace Switcher */}
+            <Menu.Root>
+              <Menu.Trigger className="inline-flex h-8 min-w-0 max-w-full items-center gap-1.5 overflow-hidden rounded-lg px-1.5 text-[13px] font-medium text-slate-800 transition-colors duration-150 hover:bg-slate-100 sm:max-w-[300px] sm:px-2 md:max-w-[360px] cursor-pointer">
+                <FolderOpen size={15} className="shrink-0 text-slate-500" aria-hidden="true" />
+                <span className="min-w-0 truncate">
+                  {bundle?.ir.meta.title ?? t('header.openWorkspace')}
+                </span>
+                <CaretDown size={12} className="shrink-0 text-slate-400" aria-hidden="true" />
+              </Menu.Trigger>
+              <Menu.Portal>
+                <Menu.Positioner sideOffset={6} align="start" className="z-50">
+                  <Menu.Popup className="w-80 rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg">
+                    {standalone ? (
+                      <>
+                        <Menu.Item
+                          onClick={handlePickFolder}
+                          className="flex items-center gap-2 rounded-lg px-2.5 py-2 text-[13px] font-medium text-slate-800 data-[highlighted]:bg-slate-100 cursor-pointer"
+                        >
+                          <FolderOpen size={15} className="text-blue-600" aria-hidden="true" />
+                          {hasFsa
+                            ? t('standalone.openLocalFolder')
+                            : t('standalone.openLocalFolderReadOnly')}
+                        </Menu.Item>
+                        {hasFsa && (
+                          <Menu.Item
+                            onClick={handleTriggerFolderInput}
+                            className="flex items-center gap-2 rounded-lg px-2.5 py-2 text-[13px] font-medium text-slate-700 data-[highlighted]:bg-slate-100 cursor-pointer"
+                          >
+                            <UploadSimple size={15} className="text-slate-500" aria-hidden="true" />
+                            {t('standalone.openLocalFolderReadOnly')}
+                          </Menu.Item>
+                        )}
+                        {hasFsa && (
+                          <Menu.Item
+                            onClick={() => {
+                              setStandaloneInitTitle('');
+                              setStandaloneInitDialog(true);
+                            }}
+                            className="flex items-center gap-2 rounded-lg px-2.5 py-2 text-[13px] font-medium text-slate-700 data-[highlighted]:bg-slate-100 cursor-pointer"
+                          >
+                            <FolderPlus size={15} className="text-slate-500" aria-hidden="true" />
+                            {t('standalone.initLocalFolder')}
+                          </Menu.Item>
+                        )}
+                        <Menu.Item
+                          onClick={() => void handleOpenPath(standaloneHelpers.showcasePath)}
+                          className="flex items-center gap-2 rounded-lg px-2.5 py-2 text-[13px] font-medium text-slate-700 data-[highlighted]:bg-slate-100 cursor-pointer"
+                        >
+                          <Sparkle size={15} className="text-amber-600" aria-hidden="true" />
+                          {t('standalone.openBuiltInShowcase')}
+                        </Menu.Item>
+                        <div className="mx-1 mt-1.5 flex items-start gap-1.5 rounded-lg border border-emerald-200/80 bg-emerald-50/70 px-2.5 py-1.5 text-[11px] leading-snug text-emerald-900">
+                          <ShieldCheck
+                            size={14}
+                            weight="fill"
+                            className="mt-0.5 shrink-0 text-emerald-600"
+                            aria-hidden="true"
+                          />
+                          <span>{t('standalone.privacyHint')}</span>
+                        </div>
+                      </>
+                    ) : (
+                      <>
+                        <Menu.Item
+                          onClick={() => setBrowserDialog({ open: true, tab: 'discover' })}
+                          className="flex items-center gap-2 rounded-lg px-2.5 py-2 text-[13px] font-medium text-slate-800 data-[highlighted]:bg-slate-100 cursor-pointer"
+                        >
+                          <Compass size={15} className="text-blue-600" aria-hidden="true" />
+                          {capabilities?.nativePicker === false
+                            ? t('header.browseServerOrDiscover')
+                            : t('header.browseOrDiscover')}
+                        </Menu.Item>
+                        {capabilities?.nativePicker !== false && (
+                          <Menu.Item
+                            onClick={handlePickFolder}
+                            className="flex items-center gap-2 rounded-lg px-2.5 py-2 text-[13px] font-medium text-slate-800 data-[highlighted]:bg-slate-100 cursor-pointer"
+                          >
+                            <FolderOpen size={15} className="text-slate-600" aria-hidden="true" />
+                            {capabilities?.platform === 'macos'
+                              ? t('header.systemFolderPickerFinder')
+                              : t('header.systemFolderPicker')}
+                          </Menu.Item>
+                        )}
+                        <Menu.Item
+                          onClick={() => setOpenDialog(true)}
+                          className="flex items-center gap-2 rounded-lg px-2.5 py-2 text-[13px] font-medium text-slate-800 data-[highlighted]:bg-slate-100 cursor-pointer"
+                        >
+                          <Plus size={15} className="text-slate-600" aria-hidden="true" />
+                          {t('header.openByPath')}
+                        </Menu.Item>
+                      </>
+                    )}
+                    {recent.length > 0 && (
+                      <>
+                        <div className="my-1 border-t border-slate-100 px-2.5 pt-2 text-[12px] font-medium text-slate-400">
+                          {t('header.recentWorkspaces')}
+                        </div>
+                        {recent.map((r) => (
+                          <div key={r.path} className="group flex items-center gap-1 rounded-lg pr-1 hover:bg-slate-100">
+                            <Menu.Item
+                              onClick={() => handleOpenPath(r.path)}
+                              className="flex min-w-0 flex-1 flex-col rounded-lg px-2.5 py-1.5 text-[13px] data-[highlighted]:bg-slate-100 cursor-pointer"
+                            >
+                              <span className="flex items-center gap-1.5">
+                                <span
+                                  className={[
+                                    'truncate font-medium',
+                                    r.exists === false ? 'text-slate-400 line-through' : 'text-slate-800',
+                                  ].join(' ')}
+                                >
+                                  {r.title}
+                                </span>
+                                {r.exists === false && (
+                                  <span className="shrink-0 rounded bg-amber-50 px-1 py-0.2 text-[10px] font-medium text-amber-700">
+                                    {t('header.stalePath')}
+                                  </span>
+                                )}
+                              </span>
+                              <span className="truncate font-mono text-[12px] text-slate-400">
+                                {r.path}
+                              </span>
+                            </Menu.Item>
+                            <button
+                              type="button"
+                              aria-label={t('header.removeRecentAria', { title: r.title })}
+                              onClick={(ev) => void handleRemoveRecent(r.path, ev)}
+                              className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-slate-400 transition-colors hover:bg-rose-50 hover:text-rose-600 cursor-pointer"
+                            >
+                              <Trash size={13} aria-hidden="true" />
+                            </button>
+                          </div>
+                        ))}
+                      </>
+                    )}
+                    {bundle && !showWorkspaceHub && (
+                      <>
+                        <div className="my-1 border-t border-slate-100" />
+                        <Menu.Item
+                          onClick={() => {
+                            setInspectorOpen(false);
+                            setShowWorkspaceHub(true);
+                          }}
+                          className="flex items-center gap-2 rounded-lg px-2.5 py-2 text-[13px] font-medium text-slate-700 data-[highlighted]:bg-slate-100 cursor-pointer"
+                        >
+                          <SignOut size={15} className="text-slate-500" aria-hidden="true" />
+                          {t('header.exitToHub')}
+                        </Menu.Item>
+                      </>
+                    )}
+                  </Menu.Popup>
+                </Menu.Positioner>
+              </Menu.Portal>
+            </Menu.Root>
+
+            {standalone && bundle && !showWorkspaceHub && standaloneSource && (
+              <span className="hidden items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-slate-600 md:inline-flex">
+                {standaloneBadgeLabel}
+              </span>
+            )}
+          </div>
+
+          {/* Right: Workspace Actions + Language Toggle */}
+          <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
+            {bundle && !showWorkspaceHub && (
+              <>
+                {standalone &&
+                  (standaloneSource?.mode === 'fsa-rw' || standaloneSource?.mode === 'fsa-ro') && (
+                    <IconTooltip label={t('header.refreshLocalTooltip')}>
+                      <button
+                        type="button"
+                        disabled={refreshingLocal}
+                        aria-busy={refreshingLocal}
+                        aria-label={t('common.refresh')}
+                        onClick={() => void handleRefreshStandaloneLocal()}
+                        className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 transition-colors duration-150 hover:bg-slate-50 hover:text-slate-900 disabled:opacity-50 cursor-pointer"
+                      >
+                        <ArrowsClockwise
+                          size={15}
+                          className={refreshingLocal ? 'animate-spin text-blue-600' : undefined}
+                          aria-hidden="true"
+                        />
+                      </button>
+                    </IconTooltip>
+                  )}
+
+                {bundle.ir.diagnostics.length > 0 && (
+                  <span className="hidden items-center gap-1 rounded-lg border border-amber-200 bg-amber-50 px-2 py-1 text-[12px] font-medium text-amber-800 tabular-nums sm:inline-flex">
+                    <WarningCircle size={14} weight="fill" aria-hidden="true" />
+                    {t('header.diagnosticsCount', { count: bundle.ir.diagnostics.length })}
+                  </span>
+                )}
+
+                {/* Saved & Preset Layouts Menu */}
+                <Menu.Root>
+                  <Menu.Trigger className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-[13px] font-medium text-slate-700 transition-colors duration-150 hover:bg-slate-50 cursor-pointer">
+                    <Layout size={15} className="text-slate-500" aria-hidden="true" />
+                    <span className="hidden sm:inline">{t('header.layouts')}</span>
+                    <CaretDown size={11} className="text-slate-400" aria-hidden="true" />
+                  </Menu.Trigger>
+                  <Menu.Portal>
+                    <Menu.Positioner sideOffset={6} align="end" className="z-50">
+                      <Menu.Popup className="w-72 rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg">
+                        <Menu.Item
+                          disabled={!splitTree}
+                          onClick={handleRequestSaveLayout}
+                          className="flex items-center gap-2 rounded-lg px-2.5 py-2 text-[13px] font-medium text-blue-700 data-[highlighted]:bg-blue-50 cursor-pointer"
+                        >
+                          <FloppyDisk size={15} aria-hidden="true" />
+                          {t('header.saveCurrentLayout')}
+                        </Menu.Item>
+
+                        {(() => {
+                          const curSaved = (bundle.state.savedLayouts ?? []).find(
+                            (l) => l.id === activeLayoutId
+                          );
+                          if (!curSaved || !splitTree) return null;
+                          return (
+                            <Menu.Item
+                              onClick={() => handleOverwriteSavedLayout(curSaved)}
+                              className="flex items-center gap-2 rounded-lg px-2.5 py-2 text-[13px] font-medium text-slate-700 data-[highlighted]:bg-slate-100 cursor-pointer"
+                            >
+                              <ArrowsClockwise size={15} className="text-slate-500" aria-hidden="true" />
+                              <span className="truncate">
+                                {t('header.overwriteLayout', { name: curSaved.name })}
+                              </span>
+                            </Menu.Item>
+                          );
+                        })()}
+
+                        {(bundle.state.savedLayouts ?? []).length > 0 && (
+                          <>
+                            <div className="my-1 border-t border-slate-100 px-2.5 pt-2 text-[12px] font-medium text-slate-400">
+                              {t('header.savedLayouts')}
+                            </div>
+                            {(bundle.state.savedLayouts ?? []).map((ly) => (
+                              <div
+                                key={ly.id}
+                                className="group flex items-center gap-1 rounded-lg pr-1 hover:bg-slate-100"
+                              >
+                                <Menu.Item
+                                  onClick={() => handleOpenSavedLayout(ly)}
+                                  className="flex min-w-0 flex-1 items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-[13px] text-slate-800 data-[highlighted]:bg-slate-100 cursor-pointer"
+                                >
+                                  <span className="inline-flex min-w-0 items-center gap-2">
+                                    <BookmarkSimple
+                                      size={14}
+                                      weight={activeLayoutId === ly.id ? 'fill' : 'regular'}
+                                      className={
+                                        activeLayoutId === ly.id
+                                          ? 'shrink-0 text-blue-600'
+                                          : 'shrink-0 text-slate-400'
+                                      }
+                                      aria-hidden="true"
+                                    />
+                                    <span className="truncate">{ly.name}</span>
+                                  </span>
+                                  {activeLayoutId === ly.id && (
+                                    <Check size={14} className="shrink-0 text-blue-600" aria-hidden="true" />
+                                  )}
+                                </Menu.Item>
+                                <button
+                                  type="button"
+                                  aria-label={t('header.renameLayoutAria', { name: ly.name })}
+                                  onClick={(ev) => {
+                                    ev.stopPropagation();
+                                    setRenameLayoutTarget(ly);
+                                    setRenameLayoutDraft(ly.name);
+                                  }}
+                                  className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-slate-400 transition-colors hover:bg-white hover:text-slate-900 cursor-pointer"
+                                >
+                                  <PencilSimple size={12} aria-hidden="true" />
+                                </button>
+                                <button
+                                  type="button"
+                                  aria-label={t('header.deleteLayoutAria', { name: ly.name })}
+                                  onClick={(ev) => {
+                                    ev.stopPropagation();
+                                    void handleDeleteSavedLayout(ly);
+                                  }}
+                                  className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-slate-400 transition-colors hover:bg-rose-50 hover:text-rose-600 cursor-pointer"
+                                >
+                                  <Trash size={12} aria-hidden="true" />
+                                </button>
+                              </div>
+                            ))}
+                          </>
+                        )}
+
+                        {bundle.ir.views.length > 0 && (
+                          <>
+                            <div className="my-1 border-t border-slate-100 px-2.5 pt-2 text-[12px] font-medium text-slate-400">
+                              {t('header.dslPresetLayouts')}
+                            </div>
+                            {bundle.ir.views.map((v) => (
+                              <Menu.Item
+                                key={v.id}
+                                onClick={() => handleOpenViewPreset(v)}
+                                className="flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-[13px] text-slate-800 data-[highlighted]:bg-slate-100 cursor-pointer"
+                              >
+                                <span className="inline-flex min-w-0 items-center gap-2">
+                                  <Layout size={14} className="shrink-0 text-slate-400" aria-hidden="true" />
+                                  <span className="truncate">{v.title}</span>
+                                </span>
+                                {activeLayoutId === `dsl:${v.id}` && (
+                                  <Check size={14} className="shrink-0 text-blue-600" aria-hidden="true" />
+                                )}
+                              </Menu.Item>
+                            ))}
+                          </>
+                        )}
+                      </Menu.Popup>
+                    </Menu.Positioner>
+                  </Menu.Portal>
+                </Menu.Root>
+
+                <IconTooltip label={t('header.exportZipTooltip')}>
+                  <button
+                    type="button"
+                    disabled={exportingZip}
+                    aria-busy={exportingZip}
+                    onClick={() => handleExportProjectZip(true)}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-[13px] font-medium text-slate-700 transition-colors duration-150 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60 cursor-pointer"
+                  >
+                    {exportingZip ? (
+                      <CircleNotch size={15} className="animate-spin text-blue-600" aria-hidden="true" />
+                    ) : (
+                      <FileArchive size={15} className="text-slate-600" aria-hidden="true" />
+                    )}
+                    <span className="hidden sm:inline">
+                      {exportingZip ? t('header.exporting') : t('header.export')}
+                    </span>
+                  </button>
+                </IconTooltip>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (inspectorOpen && drawerMode === 'comments') {
+                      setInspectorOpen(false);
+                    } else {
+                      setDrawerMode('comments');
+                      setInspectorOpen(true);
+                    }
+                  }}
+                  aria-pressed={inspectorOpen && drawerMode === 'comments'}
+                  className={[
+                    'relative inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-[13px] font-medium transition-colors duration-150 cursor-pointer',
+                    inspectorOpen && drawerMode === 'comments'
+                      ? 'border-blue-200 bg-blue-50 text-blue-800'
+                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50',
+                  ].join(' ')}
+                >
+                  <ChatCircleDots
+                    size={15}
+                    weight={inspectorOpen && drawerMode === 'comments' ? 'fill' : 'regular'}
+                    aria-hidden="true"
+                  />
+                  <span className="hidden sm:inline">{t('header.allComments')}</span>
+                  {openCommentsCount > 0 && (
+                    <span className="rounded-full bg-rose-50 px-1.5 py-0.2 text-[11px] font-semibold text-rose-700 tabular-nums">
+                      {openCommentsCount}
+                    </span>
+                  )}
+                </button>
+
+                <Menu.Root>
+                  <Menu.Trigger
+                    aria-label={t('header.moreActions')}
+                    className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 transition-colors duration-150 hover:bg-slate-50 cursor-pointer"
+                  >
+                    {busyAction ? (
+                      <CircleNotch size={15} className="animate-spin text-blue-600" aria-hidden="true" />
+                    ) : (
+                      <DotsThree size={18} weight="bold" aria-hidden="true" />
+                    )}
+                  </Menu.Trigger>
+                  <Menu.Portal>
+                    <Menu.Positioner sideOffset={6} align="end" className="z-50">
+                      <Menu.Popup className="w-60 rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg">
+                        <Menu.Item
+                          onClick={() => setShowResolved((v) => !v)}
+                          className="flex items-center justify-between rounded-lg px-2.5 py-2 text-[13px] text-slate-800 data-[highlighted]:bg-slate-100 cursor-pointer"
+                        >
+                          <span>{t('header.showResolvedComments')}</span>
+                          {showResolved && <Check size={14} className="text-blue-600" aria-hidden="true" />}
+                        </Menu.Item>
+
+                        <Menu.Item
+                          disabled={exportingZip}
+                          onClick={() => handleExportProjectZip(true)}
+                          className="flex items-center gap-2 rounded-lg px-2.5 py-2 text-[13px] font-medium text-blue-700 data-[highlighted]:bg-blue-50 cursor-pointer"
+                        >
+                          <FileArchive size={15} className="text-blue-600" aria-hidden="true" />
+                          {t('header.exportProjectZip')}
+                        </Menu.Item>
+
+                        <Menu.Item
+                          disabled={exportingZip}
+                          onClick={() => handleExportProjectZip(false)}
+                          className="flex items-center gap-2 rounded-lg px-2.5 py-2 text-[13px] text-slate-700 data-[highlighted]:bg-slate-100 cursor-pointer"
+                        >
+                          <DownloadSimple size={15} className="text-slate-500" aria-hidden="true" />
+                          {t('header.exportProjectZipText')}
+                        </Menu.Item>
+
+                        <Menu.Item
+                          disabled={busyAction}
+                          onClick={handleExportMd}
+                          className="flex items-center gap-2 rounded-lg px-2.5 py-2 text-[13px] text-slate-700 data-[highlighted]:bg-slate-100 cursor-pointer"
+                        >
+                          <DownloadSimple size={15} className="text-slate-500" aria-hidden="true" />
+                          {t('header.exportSingleMarkdown')}
+                        </Menu.Item>
+
+                        {bundle.ir.files.length > 0 && (
+                          <>
+                            <div className="my-1 border-t border-slate-100 px-2.5 pt-2 text-[12px] font-medium text-slate-400">
+                              {t('header.viewDslSource')}
+                            </div>
+                            {bundle.ir.files.map((f) => (
+                              <Menu.Item
+                                key={f.relPath}
+                                onClick={() => handleOpenSource(f.relPath)}
+                                className="flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-[13px] text-slate-700 data-[highlighted]:bg-slate-100 cursor-pointer"
+                              >
+                                <span className="inline-flex min-w-0 items-center gap-1.5">
+                                  <FileCode size={14} className="shrink-0 text-slate-400" aria-hidden="true" />
+                                  <span className="truncate font-mono text-[12px]">{f.relPath}</span>
+                                </span>
+                                <span className="shrink-0 text-[12px] text-slate-400 tabular-nums">
+                                  {t('common.lines', { count: f.lines })}
+                                </span>
+                              </Menu.Item>
+                            ))}
+                          </>
+                        )}
+                      </Menu.Popup>
+                    </Menu.Positioner>
+                  </Menu.Portal>
+                </Menu.Root>
+              </>
+            )}
+
+            {/* Compact Bilingual Toggle (EN / 中文) */}
+            <IconTooltip label={t('lang.switchTooltip')}>
+              <button
+                type="button"
+                onClick={toggleLocale}
+                aria-label={t('lang.switchAria')}
+                data-locale={locale}
+                className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 text-[12px] font-medium text-slate-700 transition-colors duration-150 hover:bg-slate-50 hover:text-slate-950 cursor-pointer"
+              >
+                <Translate size={14} className="text-slate-500" aria-hidden="true" />
+                <span>{t('lang.toggleLabel')}</span>
+              </button>
+            </IconTooltip>
+          </div>
+        </header>
+
+        {/* Main Body */}
+        {!bundle || showWorkspaceHub ? (
+          <main className="flex flex-1 flex-col items-center justify-center overflow-y-auto p-6">
+            <div
+              onDragOver={(ev) => {
+                if (!standalone) return;
+                ev.preventDefault();
+                if (!dragOverHub) setDragOverHub(true);
+              }}
+              onDragLeave={(ev) => {
+                if (!standalone) return;
+                if (!ev.currentTarget.contains(ev.relatedTarget as Node | null)) {
+                  setDragOverHub(false);
+                }
+              }}
+              onDrop={(ev) => void handleDropStandaloneFolder(ev)}
+              className={[
+                'w-full max-w-xl rounded-2xl border bg-white p-7 shadow-xs transition-colors duration-150',
+                dragOverHub ? 'border-blue-500 ring-2 ring-blue-500/20 bg-blue-50/30' : 'border-slate-200',
+              ].join(' ')}
+            >
+              <div className="flex items-start justify-between gap-4">
+                <div className="flex items-center gap-3">
+                  <div className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-slate-900 text-white">
+                    <TreeStructure size={20} aria-hidden="true" />
+                  </div>
+                  <div>
+                    <h1 className="text-[16px] font-semibold text-slate-900">{t('hub.title')}</h1>
+                    <p className="mt-0.5 text-[13px] text-slate-500">
+                      {standalone ? (
+                        t('hub.standaloneDesc')
+                      ) : (
+                        <>
+                          {t('hub.descBefore')}
+                          <code className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[12px]">
+                            .arch
+                          </code>
+                          {t('hub.descAfter')}
+                        </>
+                      )}
+                    </p>
+                  </div>
+                </div>
+                {bundle && (
+                  <button
+                    type="button"
+                    onClick={() => setShowWorkspaceHub(false)}
+                    className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg border border-slate-200 bg-white px-3 text-[13px] font-medium text-slate-700 transition-colors duration-150 hover:bg-slate-50 cursor-pointer"
+                  >
+                    {t('hub.continueCurrent')}
+                  </button>
+                )}
+              </div>
+
+              {standalone ? (
+                <>
+                  <div className="mt-5 flex flex-wrap items-center gap-2.5">
+                    <button
+                      type="button"
+                      disabled={busyAction}
+                      onClick={handlePickFolder}
+                      className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-slate-900 px-4 text-[13px] font-medium text-white transition-colors duration-150 hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+                    >
+                      <FolderOpen size={15} aria-hidden="true" />
+                      {hasFsa
+                        ? t('standalone.openLocalFolder')
+                        : t('standalone.openLocalFolderReadOnly')}
+                    </button>
+                    {hasFsa && (
+                      <button
+                        type="button"
+                        disabled={busyAction}
+                        onClick={() => {
+                          setStandaloneInitTitle('');
+                          setStandaloneInitDialog(true);
+                        }}
+                        className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-4 text-[13px] font-medium text-slate-700 transition-colors duration-150 hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+                      >
+                        <FolderPlus size={15} aria-hidden="true" />
+                        {t('standalone.initLocalFolder')}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={busyAction}
+                      onClick={() => void handleOpenPath(standaloneHelpers.showcasePath)}
+                      className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-4 text-[13px] font-medium text-slate-700 transition-colors duration-150 hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+                    >
+                      <Sparkle size={15} className="text-amber-600" aria-hidden="true" />
+                      {t('standalone.openBuiltInShowcase')}
+                    </button>
+                  </div>
+
+                  {/* Drag-and-drop & Local WASM Privacy Hint */}
+                  <div className="mt-4 rounded-xl border border-dashed border-slate-200 bg-slate-50/60 px-4 py-3 text-[12px] text-slate-600">
+                    <div className="flex items-center gap-2">
+                      <UploadSimple size={14} className="shrink-0 text-slate-400" aria-hidden="true" />
+                      <span>
+                        {dragOverHub ? t('standalone.dropActive') : t('standalone.dropHint')}
+                      </span>
+                    </div>
+                    <div className="mt-2 flex items-center gap-1.5 text-[11.5px] font-medium text-emerald-700">
+                      <ShieldCheck size={14} weight="fill" className="shrink-0" aria-hidden="true" />
+                      <span>{t('standalone.privacyHint')}</span>
+                    </div>
+                  </div>
+                </>
+              ) : (
+                <div className="mt-5 flex flex-wrap items-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => setBrowserDialog({ open: true, tab: 'browse' })}
+                    className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-slate-900 px-4 text-[13px] font-medium text-white transition-colors duration-150 hover:bg-slate-800 cursor-pointer"
+                  >
+                    <FolderOpen size={15} aria-hidden="true" />
+                    {capabilities?.nativePicker === false
+                      ? t('hub.browseServerDir')
+                      : t('hub.browseDir')}
+                  </button>
+                  {capabilities?.nativePicker !== false && (
+                    <button
+                      type="button"
+                      onClick={handlePickFolder}
+                      className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-4 text-[13px] font-medium text-slate-700 transition-colors duration-150 hover:bg-slate-50 cursor-pointer"
+                    >
+                      <Compass size={15} aria-hidden="true" />
+                      {t('hub.systemPicker')}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setOpenDialog(true)}
+                    className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-4 text-[13px] font-medium text-slate-700 transition-colors duration-150 hover:bg-slate-50 cursor-pointer"
+                  >
+                    <Plus size={15} aria-hidden="true" />
+                    {t('hub.enterPath')}
+                  </button>
+                </div>
+              )}
+
+              {recent.length > 0 && (
+                <div className="mt-6 border-t border-slate-200 pt-4">
+                  <div className="mb-2 text-[12px] font-semibold text-slate-500">
+                    {t('hub.recentTitle')}
+                  </div>
+                  <div className="divide-y divide-slate-100">
+                    {recent.map((r) => (
+                      <div
+                        key={r.path}
+                        className="flex items-center justify-between gap-2 py-2 -mx-2 px-2 rounded-lg transition-colors duration-150 hover:bg-slate-50"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => handleOpenPath(r.path)}
+                          className="flex min-w-0 flex-1 items-center justify-between gap-3 text-left cursor-pointer"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2">
+                              <span
+                                className={[
+                                  'truncate text-[13px] font-medium',
+                                  r.exists === false ? 'text-slate-400 line-through' : 'text-slate-900',
+                                ].join(' ')}
+                              >
+                                {r.title}
+                              </span>
+                              {r.exists === false && (
+                                <span className="shrink-0 rounded bg-amber-50 px-1.5 py-0.2 text-[10.5px] font-medium text-amber-700">
+                                  {t('hub.pathNotFound')}
+                                </span>
+                              )}
+                            </div>
+                            <div className="truncate font-mono text-[12px] text-slate-400">{r.path}</div>
+                          </div>
+                          <span className="shrink-0 text-[12px] font-medium text-blue-700">
+                            {t('common.open')}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={t('header.removeRecentAria', { title: r.title })}
+                          onClick={(ev) => void handleRemoveRecent(r.path, ev)}
+                          className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-slate-400 transition-colors hover:bg-rose-50 hover:text-rose-600 cursor-pointer"
+                        >
+                          <Trash size={14} aria-hidden="true" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {!standalone && (loadingHubDiscover || (hubDiscovered && hubDiscovered.length > 0)) && (
+                <div className="mt-6 border-t border-slate-200 pt-4">
+                  <div className="mb-2 flex items-center justify-between gap-2">
+                    <span className="text-[12px] font-semibold text-slate-500">
+                      {t('hub.discoveredTitle')}
+                    </span>
+                    {hubDiscovered && hubDiscovered.length > 5 && (
+                      <button
+                        type="button"
+                        onClick={() => setBrowserDialog({ open: true, tab: 'discover' })}
+                        className="text-[12px] font-medium text-blue-700 hover:underline cursor-pointer"
+                      >
+                        {t('hub.viewAllCount', { count: hubDiscovered.length })}
+                      </button>
+                    )}
+                  </div>
+                  {loadingHubDiscover && !hubDiscovered ? (
+                    <div className="space-y-2 py-1" aria-label={t('hub.discoveringAria')}>
+                      {[0, 1, 2].map((k) => (
+                        <div key={k} className="space-y-1.5 py-1.5">
+                          <div className="h-3.5 w-40 animate-pulse rounded bg-slate-200/80" />
+                          <div className="h-3 w-64 animate-pulse rounded bg-slate-100" />
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="divide-y divide-slate-100">
+                      {(hubDiscovered ?? []).slice(0, 5).map((ws) => (
+                        <button
+                          key={ws.path}
+                          type="button"
+                          onClick={() => handleOpenPath(ws.path)}
+                          className="flex w-full items-center justify-between gap-3 py-2.5 text-left transition-colors duration-150 hover:bg-slate-50 -mx-2 px-2 rounded-lg cursor-pointer"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2">
+                              <span className="truncate text-[13px] font-medium text-slate-900">
+                                {ws.title}
+                              </span>
+                              <span className="shrink-0 rounded-full bg-blue-50 px-1.5 py-0.2 text-[10.5px] font-medium text-blue-700 tabular-nums">
+                                {t('common.archFilesCount', { count: ws.archFileCount })}
+                              </span>
+                            </div>
+                            <div className="truncate font-mono text-[12px] text-slate-400">
+                              {ws.displayPath}
+                            </div>
+                          </div>
+                          <span className="shrink-0 text-[12px] font-medium text-blue-700">
+                            {t('common.open')}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          </main>
+        ) : (
+          <div className="relative flex min-h-0 flex-1 overflow-hidden">
+            {/* Pure Left Outline Sidebar */}
+            <StudioSidebar
+              open={sidebarOpen}
+              onCloseMobile={() => {
+                if (window.innerWidth < 768) setSidebarOpen(false);
+              }}
+              ir={bundle.ir}
+              activeTabId={activeTabId}
+              openTabIds={openTabIds}
+              onOpenItem={handleOpenWorkbenchItem}
+            />
+
+            {/* Right Multi-Tab + Drag-to-Split Workbench */}
+            <main className="min-w-0 flex-1 overflow-hidden">
+              <SplitWorkbench
+                tree={splitTree}
+                activePaneId={activePaneId}
+                ir={bundle.ir}
+                onActivatePane={setActivePaneId}
+                onSelectTab={(paneId, tabId) => {
+                  setActivePaneId(paneId);
+                  setSplitTree((prev) => (prev ? activateTabInTree(prev, paneId, tabId) : prev));
+                }}
+                onCloseTab={(paneId, tabId) => {
+                  setSplitTree((prev) => {
+                    if (!prev) return null;
+                    const res = closeTabInTree(prev, paneId, tabId);
+                    setActivePaneId(res.nextActivePaneId);
+                    return res.tree;
+                  });
+                }}
+                onClosePane={(paneId) => {
+                  setSplitTree((prev) => {
+                    if (!prev) return null;
+                    const res = closePaneInTree(prev, paneId);
+                    setActivePaneId(res.nextActivePaneId);
+                    return res.tree;
+                  });
+                }}
+                onDropTab={(
+                  sourcePaneId: string,
+                  tabId: string,
+                  targetPaneId: string,
+                  zone: DropZone,
+                  insertBeforeTabId?: string
+                ) => {
+                  setSplitTree((prev) => {
+                    if (!prev) return null;
+                    const res = moveOrSplitTabInTree(
+                      prev,
+                      sourcePaneId,
+                      tabId,
+                      targetPaneId,
+                      zone,
+                      insertBeforeTabId
+                    );
+                    setActivePaneId(res.activePaneId);
+                    return res.tree;
+                  });
+                }}
+                onResizeSplit={(splitId, ratio) => {
+                  setSplitTree((prev) => (prev ? updateSplitRatio(prev, splitId, ratio) : prev));
+                }}
+                renderTabContent={renderTabContent}
+              />
+            </main>
+
+            {/* On-Demand Right Drawer (All Comments / Element Inspector) */}
+            <InspectorDrawer
+              open={inspectorOpen}
+              mode={drawerMode}
+              onChangeMode={setDrawerMode}
+              onCloseDrawer={() => setInspectorOpen(false)}
+              ir={bundle.ir}
+              decisions={bundle.state.decisions}
+              comments={bundle.comments.comments}
+              showResolved={showResolved}
+              selectedTarget={selectedTarget}
+              submitting={busyAction}
+              onCloseSelection={() => setSelectedTarget(null)}
+              onLocateTarget={handleLocateCommentTarget}
+              onInspectTarget={handleInspectTarget}
+              onAddComment={handleAddComment}
+              onUpdateCommentBody={handleUpdateCommentBody}
+              onToggleCommentStatus={handleToggleCommentStatus}
+              onDeleteComment={handleDeleteComment}
+              onJumpRef={handleJumpRef}
+              onOpenTableFilter={handleOpenTableFilter}
+              onChangeDecision={handleChangeDecision}
+              browserStorageMode={standalone && !standaloneSource?.writable}
+            />
+          </div>
+        )}
+
+        {/* Standalone Initialize Local Project Dialog */}
+        {standalone && (
+          <Dialog.Root open={standaloneInitDialog} onOpenChange={setStandaloneInitDialog}>
+            <Dialog.Portal>
+              <Dialog.Backdrop className="fixed inset-0 z-50 bg-slate-950/35 backdrop-blur-[1px]" />
+              <Dialog.Popup className="fixed top-1/2 left-1/2 z-50 w-full max-w-md -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-slate-200 bg-white p-5 shadow-xl">
+                <div className="flex items-center justify-between">
+                  <Dialog.Title className="text-[14px] font-semibold text-slate-900">
+                    {t('standalone.initDialogTitle')}
+                  </Dialog.Title>
+                  <Dialog.Close className="rounded p-1 text-slate-400 hover:bg-slate-100 cursor-pointer">
+                    <X size={15} aria-hidden="true" />
+                  </Dialog.Close>
+                </div>
+                <p className="mt-1 text-[12px] text-slate-500">{t('standalone.initDialogDesc')}</p>
+                <form
+                  onSubmit={(ev) => {
+                    ev.preventDefault();
+                    void handleInitStandaloneLocal();
+                  }}
+                >
+                  <input
+                    type="text"
+                    autoFocus
+                    value={standaloneInitTitle}
+                    onChange={(e) => setStandaloneInitTitle(e.target.value)}
+                    placeholder={t('standalone.initDialogPlaceholder')}
+                    className="mt-3 w-full rounded-lg border border-slate-200 px-3 py-2 text-[13px] text-slate-900 focus:border-blue-500 focus:outline-none"
+                  />
+                  <div className="mt-3 flex items-center gap-1.5 text-[11.5px] text-emerald-700">
+                    <ShieldCheck size={14} weight="fill" className="shrink-0" aria-hidden="true" />
+                    <span>{t('standalone.privacyShort')}</span>
+                  </div>
+                  <div className="mt-4 flex justify-end gap-2">
+                    <Dialog.Close className="rounded-lg border border-slate-200 px-3 py-1.5 text-[13px] font-medium text-slate-600 hover:bg-slate-50 cursor-pointer">
+                      {t('common.cancel')}
+                    </Dialog.Close>
+                    <button
+                      type="submit"
+                      disabled={busyAction}
+                      aria-busy={busyAction}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-1.5 text-[13px] font-medium text-white hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+                    >
+                      {busyAction && <CircleNotch size={13} className="animate-spin" aria-hidden="true" />}
+                      <FolderPlus size={14} aria-hidden="true" />
+                      {t('standalone.initDialogConfirm')}
+                    </button>
+                  </div>
+                </form>
+              </Dialog.Popup>
+            </Dialog.Portal>
+          </Dialog.Root>
+        )}
+
+        {/* Rename Saved Layout Dialog (@base-ui/react/dialog) */}
+        <Dialog.Root
+          open={renameLayoutTarget !== null}
+          onOpenChange={(open) => {
+            if (!open) setRenameLayoutTarget(null);
+          }}
+        >
+          <Dialog.Portal>
+            <Dialog.Backdrop className="fixed inset-0 z-50 bg-slate-950/35 backdrop-blur-[1px]" />
+            <Dialog.Popup className="fixed top-1/2 left-1/2 z-50 w-full max-w-md -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-slate-200 bg-white p-5 shadow-xl">
+              <div className="flex items-center justify-between">
+                <Dialog.Title className="text-[14px] font-semibold text-slate-900">
+                  {t('dialog.renameLayoutTitle')}
+                </Dialog.Title>
+                <Dialog.Close className="rounded p-1 text-slate-400 hover:bg-slate-100 cursor-pointer">
+                  <X size={15} aria-hidden="true" />
+                </Dialog.Close>
+              </div>
+              <form
+                onSubmit={(ev) => {
+                  ev.preventDefault();
+                  if (!renameLayoutTarget || !renameLayoutDraft.trim()) return;
+                  const target = renameLayoutTarget;
+                  const nextName = renameLayoutDraft.trim();
+                  setRenameLayoutTarget(null);
+                  void handleRenameSavedLayout(target, nextName);
+                }}
+              >
+                <input
+                  type="text"
+                  autoFocus
+                  value={renameLayoutDraft}
+                  onChange={(e) => setRenameLayoutDraft(e.target.value)}
+                  placeholder={t('dialog.renameLayoutPlaceholder')}
+                  className="mt-3 w-full rounded-lg border border-slate-200 px-3 py-2 text-[13px] text-slate-900 focus:border-blue-500 focus:outline-none"
+                />
+                <div className="mt-4 flex justify-end gap-2">
+                  <Dialog.Close className="rounded-lg border border-slate-200 px-3 py-1.5 text-[13px] font-medium text-slate-600 hover:bg-slate-50 cursor-pointer">
+                    {t('common.cancel')}
+                  </Dialog.Close>
+                  <button
+                    type="submit"
+                    disabled={!renameLayoutDraft.trim()}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-1.5 text-[13px] font-medium text-white hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+                  >
+                    {t('dialog.renameLayoutConfirm')}
+                  </button>
+                </div>
+              </form>
+            </Dialog.Popup>
+          </Dialog.Portal>
+        </Dialog.Root>
+
+        {/* Save Split Layout Dialog (@base-ui/react/dialog) */}
+        <Dialog.Root open={saveLayoutDialog} onOpenChange={setSaveLayoutDialog}>
+          <Dialog.Portal>
+            <Dialog.Backdrop className="fixed inset-0 z-50 bg-slate-950/35 backdrop-blur-[1px]" />
+            <Dialog.Popup className="fixed top-1/2 left-1/2 z-50 w-full max-w-md -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-slate-200 bg-white p-5 shadow-xl">
+              <div className="flex items-center justify-between">
+                <Dialog.Title className="text-[14px] font-semibold text-slate-900">
+                  {t('dialog.saveLayoutTitle')}
+                </Dialog.Title>
+                <Dialog.Close className="rounded p-1 text-slate-400 hover:bg-slate-100 cursor-pointer">
+                  <X size={15} aria-hidden="true" />
+                </Dialog.Close>
+              </div>
+              <p className="mt-1 text-[12px] text-slate-500">
+                {t('dialog.saveLayoutDescBefore')}
+                <code className="font-mono">.arch/state.json</code>
+                {t('dialog.saveLayoutDescAfter')}
+              </p>
+              <form
+                onSubmit={(ev) => {
+                  ev.preventDefault();
+                  handleConfirmSaveLayout();
+                }}
+              >
+                <input
+                  type="text"
+                  autoFocus
+                  value={saveLayoutName}
+                  onChange={(e) => setSaveLayoutName(e.target.value)}
+                  placeholder={t('dialog.saveLayoutPlaceholder')}
+                  className="mt-3 w-full rounded-lg border border-slate-200 px-3 py-2 text-[13px] text-slate-900 focus:border-blue-500 focus:outline-none"
+                />
+                {bundle &&
+                  (bundle.state.savedLayouts ?? []).some(
+                    (l) => l.name === saveLayoutName.trim()
+                  ) && (
+                    <p className="mt-1.5 text-[12px] text-amber-700">
+                      {t('dialog.saveLayoutExistsWarn')}
+                    </p>
+                  )}
+                {bundle && (bundle.state.savedLayouts ?? []).length > 0 && (
+                  <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                    <span className="text-[12px] text-slate-400">{t('dialog.quickOverwrite')}</span>
+                    {(bundle.state.savedLayouts ?? []).map((ly) => (
+                      <button
+                        key={ly.id}
+                        type="button"
+                        onClick={() => setSaveLayoutName(ly.name)}
+                        className="rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-[12px] text-slate-700 hover:bg-slate-100 cursor-pointer"
+                      >
+                        {ly.name}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                <div className="mt-4 flex justify-end gap-2">
+                  <Dialog.Close className="rounded-lg border border-slate-200 px-3 py-1.5 text-[13px] font-medium text-slate-600 hover:bg-slate-50 cursor-pointer">
+                    {t('common.cancel')}
+                  </Dialog.Close>
+                  <button
+                    type="submit"
+                    disabled={busyAction || !saveLayoutName.trim()}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-1.5 text-[13px] font-medium text-white hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+                  >
+                    <FloppyDisk size={14} aria-hidden="true" />
+                    {t('dialog.saveLayoutConfirm')}
+                  </button>
+                </div>
+              </form>
+            </Dialog.Popup>
+          </Dialog.Portal>
+        </Dialog.Root>
+
+        {/* Server Folder Browser & Workspace Discovery Dialog */}
+        {!standalone && (
+          <ServerFolderBrowserDialog
+            open={browserDialog.open}
+            onOpenChange={(open) => setBrowserDialog((prev) => ({ ...prev, open }))}
+            initialTab={browserDialog.tab}
+            initialPath={activeWorkspacePath}
+            capabilities={capabilities}
+            busyAction={busyAction}
+            onOpenWorkspace={handleOpenPath}
+            onInitWorkspace={handleInitPath}
+          />
+        )}
+
+        {/* Open Path Dialog (@base-ui/react/dialog) */}
+        {!standalone && (
+          <Dialog.Root open={openDialog} onOpenChange={setOpenDialog}>
+            <Dialog.Portal>
+              <Dialog.Backdrop className="fixed inset-0 z-50 bg-slate-950/35 backdrop-blur-[1px]" />
+              <Dialog.Popup className="fixed top-1/2 left-1/2 z-50 w-full max-w-md -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-slate-200 bg-white p-5 shadow-xl">
+                <div className="flex items-center justify-between">
+                  <Dialog.Title className="text-[14px] font-semibold text-slate-900">
+                    {t('dialog.openPathTitle')}
+                  </Dialog.Title>
+                  <Dialog.Close className="rounded p-1 text-slate-400 hover:bg-slate-100 cursor-pointer">
+                    <X size={15} aria-hidden="true" />
+                  </Dialog.Close>
+                </div>
+                <input
+                  type="text"
+                  value={openPathInput}
+                  onChange={(e) => setOpenPathInput(e.target.value)}
+                  placeholder={t('dialog.openPathPlaceholder')}
+                  className="mt-3 w-full rounded-lg border border-slate-200 px-3 py-2 font-mono text-[13px] text-slate-900 focus:border-blue-500 focus:outline-none"
+                />
+                <div className="mt-4 flex justify-end gap-2">
+                  <Dialog.Close className="rounded-lg border border-slate-200 px-3 py-1.5 text-[13px] font-medium text-slate-600 hover:bg-slate-50 cursor-pointer">
+                    {t('common.cancel')}
+                  </Dialog.Close>
+                  <button
+                    type="button"
+                    disabled={busyAction || !openPathInput.trim()}
+                    onClick={() => handleOpenPath(openPathInput.trim())}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-1.5 text-[13px] font-medium text-white hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+                  >
+                    {busyAction && <CircleNotch size={13} className="animate-spin" aria-hidden="true" />}
+                    {t('common.open')}
+                  </button>
+                </div>
+              </Dialog.Popup>
+            </Dialog.Portal>
+          </Dialog.Root>
+        )}
+
+        {/* DSL Source Viewer Dialog */}
+        <Dialog.Root
+          open={sourceDialog.open}
+          onOpenChange={(open) => setSourceDialog((s) => ({ ...s, open }))}
+        >
+          <Dialog.Portal>
+            <Dialog.Backdrop className="fixed inset-0 z-50 bg-slate-950/35 backdrop-blur-[1px]" />
+            <Dialog.Popup className="fixed top-1/2 left-1/2 z-50 flex max-h-[82vh] w-[92vw] max-w-3xl -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xl">
+              <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
+                <Dialog.Title className="font-mono text-[13px] font-semibold text-slate-800">
+                  {sourceDialog.file}
+                </Dialog.Title>
+                <Dialog.Close className="rounded p-1 text-slate-400 hover:bg-slate-100 cursor-pointer">
+                  <X size={15} aria-hidden="true" />
+                </Dialog.Close>
+              </div>
+              <pre className="flex-1 overflow-auto bg-slate-950 p-4 font-mono text-[12px] leading-relaxed text-slate-100">
+                {sourceDialog.content}
+              </pre>
+            </Dialog.Popup>
+          </Dialog.Portal>
+        </Dialog.Root>
+
+        {/* Application Toast */}
+        {toast && (
+          <div
+            role="status"
+            className={[
+              'fixed bottom-4 left-1/2 z-50 -translate-x-1/2 inline-flex items-center gap-2 rounded-xl border px-3.5 py-2 text-[13px] font-medium shadow-lg',
+              toast.kind === 'err'
+                ? 'border-rose-200 bg-rose-50 text-rose-800'
+                : 'border-slate-800 bg-slate-900 text-white',
+            ].join(' ')}
+          >
+            {toast.kind === 'err' ? (
+              <WarningCircle size={15} weight="fill" aria-hidden="true" />
+            ) : (
+              <CheckCircle size={15} weight="fill" className="text-emerald-400" aria-hidden="true" />
+            )}
+            {toast.text}
+          </div>
+        )}
+      </div>
+    </Tooltip.Provider>
+  );
+}
+
+function IconTooltip({
+  label,
+  children,
+}: {
+  label: string;
+  children: React.ReactElement;
+}) {
+  return (
+    <Tooltip.Root>
+      <Tooltip.Trigger render={children} />
+      <Tooltip.Portal>
+        <Tooltip.Positioner sideOffset={6} className="z-50">
+          <Tooltip.Popup className="rounded-lg bg-slate-900 px-2.5 py-1 text-[12px] font-medium text-white shadow-md">
+            {label}
+          </Tooltip.Popup>
+        </Tooltip.Positioner>
+      </Tooltip.Portal>
+    </Tooltip.Root>
+  );
+}

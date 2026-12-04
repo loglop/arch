@@ -1,0 +1,30 @@
+{
+  "name": "arch-ui",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --port 5180",
+    "typecheck": "tsc --noEmit",
+    "build": "vite build",
+    "build:standalone": "VITE_ARCH_MODE=standalone vite build --outDir ../dist/web-standalone --emptyOutDir"
+  },
+  "dependencies": {
+    "@base-ui/react": "^1.0.0-beta.4",
+    "@phosphor-icons/react": "^2.1.7",
+    "@xyflow/react": "^12.6.0",
+    "echarts": "^6.1.0",
+    "elkjs": "^0.10.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.1.4",
+    "@types/react": "^19.1.2",
+    "@types/react-dom": "^19.1.2",
+    "@vitejs/plugin-react": "^4.4.1",
+    "tailwindcss": "^4.1.4",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.3"
+  }
+}
