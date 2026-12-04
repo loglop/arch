@@ -28,7 +28,6 @@ import {
   Translate,
   Trash,
   TreeStructure,
-  UploadSimple,
   WarningCircle,
   X,
 } from '@phosphor-icons/react';
@@ -111,7 +110,7 @@ function loadTempLayoutForBundle(
   activePaneId: string | null;
   layoutId: string | null;
 } | null {
-  if (typeof window === 'undefined' || !workspaceKey) return null;
+  if (isStandaloneMode() || typeof window === 'undefined' || !workspaceKey) return null;
   try {
     const raw = window.localStorage.getItem(`${TEMP_LAYOUT_STORAGE_PREFIX}${workspaceKey}`);
     if (!raw) return null;
@@ -145,7 +144,7 @@ function saveTempLayout(
   activePaneId: string | null,
   activeLayoutId: string | null
 ): void {
-  if (typeof window === 'undefined' || !workspaceKey || !tree) return;
+  if (isStandaloneMode() || typeof window === 'undefined' || !workspaceKey || !tree) return;
   try {
     const payload: StoredTempLayout = {
       version: 1,
@@ -223,10 +222,19 @@ export function App() {
   const [exportingZip, setExportingZip] = useState(false);
   const [refreshingLocal, setRefreshingLocal] = useState(false);
   const [standaloneSource, setStandaloneSource] = useState<StandaloneSourceInfo | null>(null);
+  const [hasUnsavedReadonlyComments, setHasUnsavedReadonlyComments] = useState(false);
   const [standaloneInitDialog, setStandaloneInitDialog] = useState(false);
   const [standaloneInitTitle, setStandaloneInitTitle] = useState('');
-  const [dragOverHub, setDragOverHub] = useState(false);
+  const [dragOverWindow, setDragOverWindow] = useState(false);
+  const dragDepthRef = useRef(0);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
+  // 回调 ref 确保 loading 骨架屏切换后挂载的 <input> 必然带有目录选择属性
+  const bindFolderInput = useCallback((el: HTMLInputElement | null) => {
+    folderInputRef.current = el;
+    if (!el) return;
+    el.setAttribute('webkitdirectory', '');
+    el.setAttribute('directory', '');
+  }, []);
 
   // IDE Split Workbench state
   const [splitTree, setSplitTree] = useState<SplitNode | null>(null);
@@ -327,29 +335,36 @@ export function App() {
   );
 
   useEffect(() => {
-    if (!standalone || !folderInputRef.current) return;
-    folderInputRef.current.setAttribute('webkitdirectory', '');
-    folderInputRef.current.setAttribute('directory', '');
-  }, [standalone]);
-
-  useEffect(() => {
     refresh();
     return subscribeWorkspaceEvents(() => {
       refresh(true);
     });
   }, [refresh]);
 
-  // 自动记忆临时分屏布局（防抖落盘 + 页面离开前同步刷盘，刷新不丢）
+  // 只读 WASM 会话存在未导出评论改动时，阻止手滑刷新/关页造成丢失
   useEffect(() => {
+    if (!standalone || !hasUnsavedReadonlyComments) return;
+    const onBeforeUnload = (ev: BeforeUnloadEvent) => {
+      ev.preventDefault();
+      ev.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [standalone, hasUnsavedReadonlyComments]);
+
+  // 自动记忆临时分屏布局（防抖落盘 + 页面离开前同步刷盘，刷新不丢；standalone 模式零缓存跳过）
+  useEffect(() => {
+    if (standalone) return;
     const wsKey = layoutWorkspaceKeyRef.current;
     if (!wsKey || !splitTree) return;
     const timer = window.setTimeout(() => {
       saveTempLayout(wsKey, splitTree, activePaneId, activeLayoutId);
     }, 150);
     return () => window.clearTimeout(timer);
-  }, [splitTree, activePaneId, activeLayoutId]);
+  }, [standalone, splitTree, activePaneId, activeLayoutId]);
 
   useEffect(() => {
+    if (standalone) return;
     const flushTempLayout = () => {
       const wsKey = layoutWorkspaceKeyRef.current;
       const cur = latestTempLayoutRef.current;
@@ -361,7 +376,7 @@ export function App() {
       window.removeEventListener('pagehide', flushTempLayout);
       window.removeEventListener('beforeunload', flushTempLayout);
     };
-  }, []);
+  }, [standalone]);
 
   useEffect(() => {
     if (bundle && !showWorkspaceHub) return;
@@ -386,15 +401,23 @@ export function App() {
   const persistState = useCallback(
     async (nextState: WorkspaceState) => {
       if (!bundle) return;
+      const wasWritable = Boolean(standaloneSource?.writable);
       setBundle({ ...bundle, state: nextState });
       try {
         const updated = await archApi.saveState(nextState);
         setBundle(updated);
+        if (standalone) {
+          const info = await standaloneHelpers.getSourceInfo();
+          setStandaloneSource(info);
+          if (wasWritable && info && !info.writable) {
+            notify(t('standalone.localWriteFallback'));
+          }
+        }
       } catch (e) {
         notify(e instanceof Error ? e.message : String(e), 'err');
       }
     },
-    [bundle, notify]
+    [bundle, notify, standalone, standaloneSource?.writable, t]
   );
 
   const handleChangeDecision = useCallback(
@@ -716,10 +739,22 @@ export function App() {
           seq: (prev?.seq ?? 0) + 1,
         }));
       } else if (target.kind === 'edge') {
-        handleOpenWorkbenchItem('graph', target.diagram);
         const g = ir.graphs.find((x) => x.id === target.diagram);
-        const edge = g?.edges.find((e) => e.from === target.from && e.to === target.to);
-        if (edge && !evalCondition(edge.when, decisions)) isHiddenInClean = true;
+        const er = g ? null : ir.ers.find((x) => x.id === target.diagram);
+        if (g) {
+          handleOpenWorkbenchItem('graph', target.diagram);
+          const matched = g.edges.filter((e) => e.from === target.from && e.to === target.to);
+          const edge = matched[target.edgeIndex ?? 0] ?? matched[0];
+          if (edge && !evalCondition(edge.when, decisions)) isHiddenInClean = true;
+        } else if (er) {
+          handleOpenWorkbenchItem('er', target.diagram);
+          const matched = er.relations.filter((r) => r.from === target.from && r.to === target.to);
+          const rel = matched[target.edgeIndex ?? 0] ?? matched[0];
+          if (rel && !evalCondition(rel.when, decisions)) isHiddenInClean = true;
+        } else {
+          notify(t('toast.commentDiagramNotFound', { diagram: target.diagram }), 'err');
+          return;
+        }
         setSelectedTarget(target);
         setFocusRequest((prev) => ({
           diagram: target.diagram,
@@ -753,10 +788,24 @@ export function App() {
             kind = 'er';
             const ent = er.entities.find((x) => x.id === target.id);
             if (ent && !evalCondition(ent.when, decisions)) isHiddenInClean = true;
-          } else if (ir.timelines.some((t) => t.id === target.diagram)) {
-            kind = 'timeline';
-          } else if (ir.sequences.some((s) => s.id === target.diagram)) {
-            kind = 'sequence';
+          } else {
+            const tl = ir.timelines.find((tItem) => tItem.id === target.diagram);
+            if (tl) {
+              kind = 'timeline';
+              const ms = tl.milestones.find((m) => m.id === target.id);
+              if (ms && !evalCondition(ms.when, decisions)) isHiddenInClean = true;
+              for (const lane of tl.lanes) {
+                const bar = lane.bars.find((b) => b.id === target.id);
+                if (bar && !evalCondition(bar.when, decisions)) isHiddenInClean = true;
+              }
+            } else {
+              const seq = ir.sequences.find((s) => s.id === target.diagram);
+              if (seq) {
+                kind = 'sequence';
+                const st = seq.steps.find((s) => s.id === target.id);
+                if (st && !evalCondition(st.when, decisions)) isHiddenInClean = true;
+              }
+            }
           }
         }
         if (!kind) {
@@ -804,6 +853,7 @@ export function App() {
       if (standalone) {
         const info = await standaloneHelpers.getSourceInfo();
         setStandaloneSource(info);
+        setHasUnsavedReadonlyComments(false);
       }
     },
     [standalone]
@@ -851,6 +901,8 @@ export function App() {
   const handleTriggerFolderInput = () => {
     const input = folderInputRef.current;
     if (!input) return;
+    input.setAttribute('webkitdirectory', '');
+    input.setAttribute('directory', '');
     input.value = '';
     input.click();
   };
@@ -871,15 +923,50 @@ export function App() {
     }
   };
 
-  const handleDropStandaloneFolder = async (ev: React.DragEvent<HTMLDivElement>) => {
+  // 仅拦截操作系统外部文件/目录拖入，避免干扰分屏页签内部拖拽
+  const isExternalFileDrag = (dt: DataTransfer | null | undefined): boolean => {
+    if (!dt) return false;
+    const types = Array.from(dt.types ?? []);
+    return types.includes('Files') && !types.includes('application/x-arch-tab');
+  };
+
+  const handleWindowDragEnter = (ev: React.DragEvent<HTMLDivElement>) => {
+    if (!standalone || !isExternalFileDrag(ev.dataTransfer)) return;
     ev.preventDefault();
-    setDragOverHub(false);
-    if (!standalone) return;
+    dragDepthRef.current += 1;
+    setDragOverWindow(true);
+  };
+
+  const handleWindowDragOver = (ev: React.DragEvent<HTMLDivElement>) => {
+    if (!standalone || !isExternalFileDrag(ev.dataTransfer)) return;
+    ev.preventDefault();
+    ev.dataTransfer.dropEffect = 'copy';
+  };
+
+  const handleWindowDragLeave = (ev: React.DragEvent<HTMLDivElement>) => {
+    if (!standalone || !isExternalFileDrag(ev.dataTransfer)) return;
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0 || ev.relatedTarget === null) {
+      dragDepthRef.current = 0;
+      setDragOverWindow(false);
+    }
+  };
+
+  const handleDropStandaloneFolder = async (ev: React.DragEvent<HTMLDivElement>) => {
+    if (!standalone || !isExternalFileDrag(ev.dataTransfer)) return;
+    ev.preventDefault();
+    dragDepthRef.current = 0;
+    setDragOverWindow(false);
     setBusyAction(true);
     try {
-      const next = await standaloneHelpers.openDataTransfer(ev.dataTransfer);
-      await applyOpenedBundle(next);
-      notify(t('toast.workspaceOpened', { title: next.ir.meta.title }));
+      const res = await standaloneHelpers.openDataTransfer(ev.dataTransfer);
+      if (res.kind === 'comments') {
+        setBundle(res.bundle);
+        notify(t('toast.commentsJsonLoaded', { count: res.bundle.comments.comments.length }));
+      } else {
+        await applyOpenedBundle(res.bundle);
+        notify(t('toast.workspaceOpened', { title: res.bundle.ir.meta.title }));
+      }
     } catch (e) {
       notify(e instanceof Error ? e.message : String(e), 'err');
     } finally {
@@ -968,6 +1055,52 @@ export function App() {
     }
   };
 
+  // 动态创建全新的无 accept 单文件 <input>，避免与 webkitdirectory 串用原生面板状态或被 Safari UTI 过滤置灰
+  const handleTriggerImportCommentsJson = () => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.multiple = false;
+    input.className = 'hidden';
+    input.setAttribute('aria-hidden', 'true');
+    input.tabIndex = -1;
+    const cleanup = () => {
+      input.remove();
+    };
+    input.addEventListener(
+      'change',
+      () => {
+        const file = input.files?.[0];
+        cleanup();
+        if (!file) return;
+        setBusyAction(true);
+        void (async () => {
+          try {
+            const text = await file.text();
+            const next = await standaloneHelpers.importCommentsJson(text);
+            setBundle(next);
+            notify(t('toast.commentsJsonLoaded', { count: next.comments.comments.length }));
+          } catch (e) {
+            notify(e instanceof Error ? e.message : String(e), 'err');
+          } finally {
+            setBusyAction(false);
+          }
+        })();
+      },
+      { once: true }
+    );
+    input.addEventListener('cancel', cleanup, { once: true });
+    document.body.appendChild(input);
+    input.click();
+  };
+
+  const handleExportCommentsJson = () => {
+    if (!bundle) return;
+    const content = `${JSON.stringify(bundle.comments, null, 2)}\n`;
+    void downloadText('comments.json', content, 'application/json;charset=utf-8');
+    setHasUnsavedReadonlyComments(false);
+    notify(t('toast.commentsJsonExported'));
+  };
+
   const handleAddComment = async (target: CommentTarget, body: string) => {
     if (!bundle) return;
     setBusyAction(true);
@@ -975,8 +1108,15 @@ export function App() {
       await archApi.addComment(target, body, bundle.state.decisions);
       await refresh(true);
       setSelectedTarget(target);
+      const latestSource = standalone ? await standaloneHelpers.getSourceInfo() : null;
+      if (standalone) {
+        setStandaloneSource(latestSource);
+        if (latestSource && !latestSource.writable && latestSource.mode !== 'builtin') {
+          setHasUnsavedReadonlyComments(true);
+        }
+      }
       notify(
-        standalone && !standaloneSource?.writable
+        standalone && !latestSource?.writable
           ? t('toast.commentSavedBrowser')
           : t('toast.commentSaved')
       );
@@ -990,8 +1130,20 @@ export function App() {
   const handleUpdateCommentBody = async (id: string, body: string): Promise<boolean> => {
     setBusyAction(true);
     try {
+      const wasWritable = Boolean(standaloneSource?.writable);
       await archApi.updateComment(id, { body });
       await refresh(true);
+      if (standalone) {
+        const latestSource = await standaloneHelpers.getSourceInfo();
+        setStandaloneSource(latestSource);
+        if (latestSource && !latestSource.writable && latestSource.mode !== 'builtin') {
+          setHasUnsavedReadonlyComments(true);
+        }
+        if (wasWritable && latestSource && !latestSource.writable) {
+          notify(t('standalone.localWriteFallback'));
+          return true;
+        }
+      }
       notify(t('toast.commentUpdated'));
       return true;
     } catch (e) {
@@ -1007,6 +1159,13 @@ export function App() {
     try {
       await archApi.updateComment(id, { status: nextStatus });
       await refresh(true);
+      if (standalone) {
+        const latestSource = await standaloneHelpers.getSourceInfo();
+        setStandaloneSource(latestSource);
+        if (latestSource && !latestSource.writable && latestSource.mode !== 'builtin') {
+          setHasUnsavedReadonlyComments(true);
+        }
+      }
     } catch (e) {
       notify(e instanceof Error ? e.message : String(e), 'err');
     } finally {
@@ -1019,6 +1178,13 @@ export function App() {
     try {
       await archApi.deleteComment(id);
       await refresh(true);
+      if (standalone) {
+        const latestSource = await standaloneHelpers.getSourceInfo();
+        setStandaloneSource(latestSource);
+        if (latestSource && !latestSource.writable && latestSource.mode !== 'builtin') {
+          setHasUnsavedReadonlyComments(true);
+        }
+      }
     } catch (e) {
       notify(e instanceof Error ? e.message : String(e), 'err');
     } finally {
@@ -1301,10 +1467,16 @@ export function App() {
 
   return (
     <Tooltip.Provider delay={300}>
-      <div className="flex h-screen flex-col overflow-hidden bg-[#F3F5F8] text-slate-900">
+      <div
+        onDragEnter={handleWindowDragEnter}
+        onDragOver={handleWindowDragOver}
+        onDragLeave={handleWindowDragLeave}
+        onDrop={(ev) => void handleDropStandaloneFolder(ev)}
+        className="relative flex h-screen flex-col overflow-hidden bg-[#F3F5F8] text-slate-900"
+      >
         {standalone && (
           <input
-            ref={folderInputRef}
+            ref={bindFolderInput}
             type="file"
             multiple
             onChange={(ev) => void handleFolderInputChange(ev)}
@@ -1312,6 +1484,22 @@ export function App() {
             aria-hidden="true"
             tabIndex={-1}
           />
+        )}
+        {standalone && dragOverWindow && (
+          <div className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-slate-900/20 p-6 backdrop-blur-[2px]">
+            <div className="flex max-w-md flex-col items-center gap-2.5 rounded-2xl border-2 border-dashed border-blue-500 bg-white/95 px-8 py-7 text-center shadow-xl">
+              <div className="inline-flex h-11 w-11 items-center justify-center rounded-xl bg-blue-50 text-blue-600">
+                <FolderOpen size={22} weight="duotone" aria-hidden="true" />
+              </div>
+              <div className="text-[14px] font-semibold text-slate-900">
+                {t('standalone.dropActive')}
+              </div>
+              <div className="flex items-center gap-1.5 text-[11.5px] font-medium text-emerald-700">
+                <ShieldCheck size={14} weight="fill" className="shrink-0" aria-hidden="true" />
+                <span>{t('standalone.privacyShort')}</span>
+              </div>
+            </div>
+          </div>
         )}
 
         {/* Ultra-Clean Single-Row Header (48px) */}
@@ -1375,15 +1563,6 @@ export function App() {
                         </Menu.Item>
                         {hasFsa && (
                           <Menu.Item
-                            onClick={handleTriggerFolderInput}
-                            className="flex items-center gap-2 rounded-lg px-2.5 py-2 text-[13px] font-medium text-slate-700 data-[highlighted]:bg-slate-100 cursor-pointer"
-                          >
-                            <UploadSimple size={15} className="text-slate-500" aria-hidden="true" />
-                            {t('standalone.openLocalFolderReadOnly')}
-                          </Menu.Item>
-                        )}
-                        {hasFsa && (
-                          <Menu.Item
                             onClick={() => {
                               setStandaloneInitTitle('');
                               setStandaloneInitDialog(true);
@@ -1401,14 +1580,21 @@ export function App() {
                           <Sparkle size={15} className="text-amber-600" aria-hidden="true" />
                           {t('standalone.openBuiltInShowcase')}
                         </Menu.Item>
-                        <div className="mx-1 mt-1.5 flex items-start gap-1.5 rounded-lg border border-emerald-200/80 bg-emerald-50/70 px-2.5 py-1.5 text-[11px] leading-snug text-emerald-900">
-                          <ShieldCheck
-                            size={14}
-                            weight="fill"
-                            className="mt-0.5 shrink-0 text-emerald-600"
-                            aria-hidden="true"
-                          />
-                          <span>{t('standalone.privacyHint')}</span>
+                        <div className="mx-1 mt-1.5 space-y-1 rounded-lg border border-emerald-200/80 bg-emerald-50/70 px-2.5 py-1.5 text-[11px] leading-snug text-emerald-900">
+                          <div className="flex items-start gap-1.5">
+                            <ShieldCheck
+                              size={14}
+                              weight="fill"
+                              className="mt-0.5 shrink-0 text-emerald-600"
+                              aria-hidden="true"
+                            />
+                            <span>{t('standalone.privacyHint')}</span>
+                          </div>
+                          {!hasFsa && (
+                            <p className="pl-[20px] text-[10.5px] text-emerald-800/90">
+                              {t('standalone.fallbackPickerNote')}
+                            </p>
+                          )}
                         </div>
                       </>
                     ) : (
@@ -1442,7 +1628,7 @@ export function App() {
                         </Menu.Item>
                       </>
                     )}
-                    {recent.length > 0 && (
+                    {!standalone && recent.length > 0 && (
                       <>
                         <div className="my-1 border-t border-slate-100 px-2.5 pt-2 text-[12px] font-medium text-slate-400">
                           {t('header.recentWorkspaces')}
@@ -1813,21 +1999,9 @@ export function App() {
         {!bundle || showWorkspaceHub ? (
           <main className="flex flex-1 flex-col items-center justify-center overflow-y-auto p-6">
             <div
-              onDragOver={(ev) => {
-                if (!standalone) return;
-                ev.preventDefault();
-                if (!dragOverHub) setDragOverHub(true);
-              }}
-              onDragLeave={(ev) => {
-                if (!standalone) return;
-                if (!ev.currentTarget.contains(ev.relatedTarget as Node | null)) {
-                  setDragOverHub(false);
-                }
-              }}
-              onDrop={(ev) => void handleDropStandaloneFolder(ev)}
               className={[
                 'w-full max-w-xl rounded-2xl border bg-white p-7 shadow-xs transition-colors duration-150',
-                dragOverHub ? 'border-blue-500 ring-2 ring-blue-500/20 bg-blue-50/30' : 'border-slate-200',
+                dragOverWindow ? 'border-blue-500 ring-2 ring-blue-500/20 bg-blue-50/30' : 'border-slate-200',
               ].join(' ')}
             >
               <div className="flex items-start justify-between gap-4">
@@ -1905,15 +2079,20 @@ export function App() {
                   {/* Drag-and-drop & Local WASM Privacy Hint */}
                   <div className="mt-4 rounded-xl border border-dashed border-slate-200 bg-slate-50/60 px-4 py-3 text-[12px] text-slate-600">
                     <div className="flex items-center gap-2">
-                      <UploadSimple size={14} className="shrink-0 text-slate-400" aria-hidden="true" />
+                      <FolderOpen size={14} className="shrink-0 text-slate-400" aria-hidden="true" />
                       <span>
-                        {dragOverHub ? t('standalone.dropActive') : t('standalone.dropHint')}
+                        {dragOverWindow ? t('standalone.dropActive') : t('standalone.dropHint')}
                       </span>
                     </div>
                     <div className="mt-2 flex items-center gap-1.5 text-[11.5px] font-medium text-emerald-700">
                       <ShieldCheck size={14} weight="fill" className="shrink-0" aria-hidden="true" />
                       <span>{t('standalone.privacyHint')}</span>
                     </div>
+                    {!hasFsa && (
+                      <p className="mt-1.5 pl-[20px] text-[11px] leading-relaxed text-slate-500">
+                        {t('standalone.fallbackPickerNote')}
+                      </p>
+                    )}
                   </div>
                 </>
               ) : (
@@ -1949,7 +2128,7 @@ export function App() {
                 </div>
               )}
 
-              {recent.length > 0 && (
+              {!standalone && recent.length > 0 && (
                 <div className="mt-6 border-t border-slate-200 pt-4">
                   <div className="mb-2 text-[12px] font-semibold text-slate-500">
                     {t('hub.recentTitle')}
@@ -2151,6 +2330,20 @@ export function App() {
               onOpenTableFilter={handleOpenTableFilter}
               onChangeDecision={handleChangeDecision}
               browserStorageMode={standalone && !standaloneSource?.writable}
+              onImportCommentsJson={
+                standalone &&
+                !standaloneSource?.writable &&
+                standaloneSource?.mode !== 'builtin'
+                  ? handleTriggerImportCommentsJson
+                  : undefined
+              }
+              onExportCommentsJson={
+                standalone &&
+                !standaloneSource?.writable &&
+                standaloneSource?.mode !== 'builtin'
+                  ? handleExportCommentsJson
+                  : undefined
+              }
             />
           </div>
         )}

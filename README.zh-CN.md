@@ -10,7 +10,7 @@
 
 - **在线无服务演播室（纯前端 WASM）**：[https://arch.loglop.app](https://arch.loglop.app)
 - **产品官网**：[https://arch.loglop.org](https://arch.loglop.org)
-- **预编译发布包**：[GitHub Releases (`v0.1.0`)](https://github.com/loglop/arch/releases)
+- **预编译发布包**：[GitHub Releases (`v0.1.1`)](https://github.com/loglop/arch/releases) · [更新日志 (CHANGELOG)](./CHANGELOG.md)
 
 ---
 
@@ -29,7 +29,7 @@
 
 | 运行模式 | 启动方式 / 入口 | 适用场景 |
 | --- | --- | --- |
-| **1. 无服务纯前端演播室（WASM）** | [https://arch.loglop.app](https://arch.loglop.app) | 在浏览器本地运行 `arch-wasm` 编译与导出引擎。开箱预览内置电商架构示例，或通过 File System Access API 直接读写本机 `.arch` 目录，文件绝不上传服务器。 |
+| **1. 无服务纯前端演播室（WASM）** | [https://arch.loglop.app](https://arch.loglop.app) | 在浏览器纯内存中运行 `arch-wasm`（绝不上传、不写本地缓存）。支持内置电商架构示例与拖拽/选择本机 `.arch` 目录（Chromium 支持完整读写；Safari / Firefox 支持只读浏览及 `comments.json` 载入/拖放/导出）。 |
 | **2. 原生桌面 WebView 客户端** | `arch` 或 `arch gui ./my-arch` | 零端口原生桌面应用（macOS / Windows），Rust 进程内嵌 WebView 并实时监听本地文件变更。 |
 | **3. 单二进制 HTTP / SSE 服务端** | `arch serve --host 127.0.0.1 --port 4180 --workspace ./my-arch` | 单文件内嵌前端静态资源，支持 SSE 热更新、应用内目录浏览器，以及 `--unix-socket` / `ARCH_UNIX_SOCKET` 反向代理接入。 |
 | **4. Agent 与 CI 命令行工具** | `arch dsl` / `check` / `comments` / `resolve` / `export` / `init` | 内置完整语法文档与 `--json` 结构化输出，开箱接入 CI 门禁与 AI Agent 工作流。 |
@@ -80,15 +80,15 @@ graph checkout_flow "核心履约路径" {
 
 ## 安装与构建
 
-### 下载预编译发布包（`v0.1.0`）
+### 下载预编译发布包（`v0.1.1`）
 
-前往 [GitHub Releases](https://github.com/loglop/arch/releases/tag/v0.1.0) 下载对应平台产物，并可用 `SHA256SUMS.txt` 校验完整性：
+前往 [GitHub Releases](https://github.com/loglop/arch/releases/tag/v0.1.1) 下载对应平台产物，并可用 `SHA256SUMS.txt` 校验完整性：
 
-- **macOS (Apple Silicon)**：`arch-v0.1.0-aarch64-apple-darwin.tar.gz`（桌面 GUI + Web 服务端 + CLI）
-- **macOS (Intel)**：`arch-v0.1.0-x86_64-apple-darwin.tar.gz`（桌面 GUI + Web 服务端 + CLI）
-- **Windows (x64)**：`arch-v0.1.0-x86_64-pc-windows-msvc.zip`（WebView2 GUI + Web 服务端 + CLI）
-- **Linux (x64 静态 musl)**：`arch-v0.1.0-x86_64-unknown-linux-musl.tar.gz`（无头 Web 服务端 + CLI）
-- **纯前端自托管静态包**：`arch-v0.1.0-web-standalone.tar.gz`（无服务 WASM 演播室）
+- **macOS (Apple Silicon)**：`arch-v0.1.1-aarch64-apple-darwin.tar.gz`（桌面 GUI + Web 服务端 + CLI）
+- **macOS (Intel)**：`arch-v0.1.1-x86_64-apple-darwin.tar.gz`（桌面 GUI + Web 服务端 + CLI）
+- **Windows (x64)**：`arch-v0.1.1-x86_64-pc-windows-msvc.zip`（WebView2 GUI + Web 服务端 + CLI）
+- **Linux (x64 静态 musl)**：`arch-v0.1.1-x86_64-unknown-linux-musl.tar.gz`（无头 Web 服务端 + CLI）
+- **纯前端自托管静态包**：`arch-v0.1.1-web-standalone.tar.gz`（无服务 WASM 演播室）
 
 ### 从源码构建
 

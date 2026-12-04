@@ -62,15 +62,17 @@ export const zh: Record<MessageKey, string> = {
 
   // Standalone browser WASM mode
   'standalone.openLocalFolder': '打开本机目录',
-  'standalone.openLocalFolderReadOnly': '导入本机目录（只读）',
+  'standalone.openLocalFolderReadOnly': '打开本机目录（只读）',
   'standalone.initLocalFolder': '在本机目录初始化新方案…',
   'standalone.openBuiltInShowcase': '打开内置电商示例（订单履约平台）',
   'standalone.privacyHint': '100% 浏览器本地 WASM 运行 — 所有 .arch 文件绝不上传任何服务器',
+  'standalone.fallbackPickerNote':
+    '可直接将目录拖入窗口；点击选择时浏览器原生弹窗可能显示“上传”，实际 100% 仅在本地读取，绝不联网。',
   'standalone.privacyShort': '100% 本地 WASM · 文件不离开浏览器',
   'standalone.badgeBuiltIn': '内置示例',
   'standalone.badgeLocalRw': '本机目录（实时读写）',
   'standalone.badgeLocalRo': '本机目录（只读）',
-  'standalone.dropHint': '将包含 .arch 文件的目录拖入此处即可在浏览器本地打开',
+  'standalone.dropHint': '将包含 .arch 文件的目录拖入窗口任意位置即可在浏览器本地打开',
   'standalone.dropActive': '松开鼠标以在本地 WASM 中打开工作区',
   'standalone.initDialogTitle': '初始化新 ArchDSL 项目',
   'standalone.initDialogDesc':
@@ -78,10 +80,11 @@ export const zh: Record<MessageKey, string> = {
   'standalone.initDialogPlaceholder': '例如：订单履约演进方案',
   'standalone.initDialogConfirm': '选择目录并初始化',
   'standalone.fsaUnsupported':
-    '本机目录直读直写需要 Chromium 内核浏览器（Chrome / Edge / Arc），当前将使用只读导入模式。',
+    '本机目录直读直写需要 Chromium 内核浏览器（Chrome / Edge / Arc），当前将使用本机只读打开模式。',
   'standalone.noArchFilesFound': '所选目录（深度 ≤ 3）内未找到任何 .arch 文件。',
   'standalone.localRefreshed': '已重新扫描本机目录',
-  'standalone.localWriteFallback': '当前目录为只读，状态已保存至浏览器本地存储',
+  'standalone.localWriteFallback': '当前目录写权限已失效，状态仅暂存于当前会话内存（刷新后清空）',
+  'standalone.handlePermissionDenied': '未获得本机目录访问权限，请重新授权或重新选择目录。',
 
   // Workspace Hub
   'hub.title': 'ArchDSL 工作区',
@@ -133,7 +136,10 @@ export const zh: Record<MessageKey, string> = {
   'toast.workspaceOpened': '已打开工作区：{title}',
   'toast.workspaceInited': '已初始化并打开工作区：{title}',
   'toast.commentSaved': '评论已落盘至 .arch/comments.json',
-  'toast.commentSavedBrowser': '评论已保存至浏览器本地存储',
+  'toast.commentSavedBrowser': '评论仅暂存于当前会话内存（只读模式，请导出 comments.json 覆写回本机）',
+  'toast.commentsJsonExported': '已导出 comments.json，覆写到工作区 .arch/comments.json 即可在本机生效',
+  'toast.commentsJsonLoaded': '已载入 {count} 条评论',
+  'toast.commentsJsonInvalid': '无效的 comments.json 文件（缺少 comments 数组）',
   'toast.commentUpdated': '评论已更新',
   'toast.exportedFile': '已导出 {filename}',
   'toast.exportCancelled': '已取消导出',
@@ -177,6 +183,7 @@ export const zh: Record<MessageKey, string> = {
   'controls.branchesCount': '分支 ({count})',
   'controls.graphDecisionsHeader': '当前图谱分支决策（也可在分组框内直接切换）',
   'controls.viewDecisionsLabel': '当前视图决策',
+  'controls.commentDecisionAria': '查看或评论决策 {title}',
 
   // GraphCanvas
   'graph.openCommentsAria': '{count} 条待处理评论',
@@ -284,10 +291,14 @@ export const zh: Record<MessageKey, string> = {
   'inspector.chartBaselineLabel': '对比基线',
   'inspector.groupSubtitle': '分组 · 包含 {count} 个节点',
   'inspector.edgeSubtitle': '连线 · {from} → {to}',
+  'inspector.erRelationSubtitle': '实体关系 · {from} → {to}',
+  'inspector.milestoneSubtitle': '时间轴卡点 / 里程碑 · {at}',
   'inspector.tentativeParens': '（最终时间待定）',
   'inspector.entitySubtitle': '数据实体 · {count} 个字段',
   'inspector.participantSubtitle': '时序参与者 · {id}',
   'inspector.messageSubtitle': '时序消息 · {from} → {to}',
+  'inspector.seqNoteTitle': '时序备注',
+  'inspector.seqNoteSubtitle': '时序图说明备注',
   'inspector.drawerCommentsAria': '全部评论抽屉',
   'inspector.drawerInspectAria': '元素检视抽屉',
   'inspector.titleAllComments': '全部评论',
@@ -317,7 +328,11 @@ export const zh: Record<MessageKey, string> = {
   'inspector.relatedComments': '关联评论 ({count})',
   'inspector.noTargetComments': '暂无评论，可在下方直接补充意见。',
   'inspector.commentPlaceholder': '写下改图意见或评审结论（落盘至 .arch/comments.json）',
-  'inspector.commentPlaceholderBrowser': '写下改图意见或评审结论（保存至浏览器本地存储）',
+  'inspector.commentPlaceholderBrowser': '写下改图意见或评审结论（暂存当前会话内存，刷新清空，可导出为 comments.json）',
+  'inspector.readonlyCommentsHint':
+    '只读模式（零浏览器缓存，刷新清空）：Safari / Firefox 引擎默认跳过 .arch 隐藏目录且不支持写回磁盘（完整读写请用 Chrome / Edge / Arc 或桌面端）。可将 comments.json 直接拖入窗口、手动载入（macOS 弹窗按 ⌘⇧. 显示 .arch）或导出回填。',
+  'inspector.loadCommentsJson': '载入 comments.json',
+  'inspector.exportCommentsJson': '导出 comments.json',
   'inspector.addComment': '添加评论',
   'inspector.editCommentAria': '编辑评论内容',
   'inspector.editShortcuts': '⌘/Ctrl+Enter 保存 · Esc 取消',

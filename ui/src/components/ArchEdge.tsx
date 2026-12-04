@@ -1,10 +1,12 @@
 import React from 'react';
+import { ChatCircleDots } from '@phosphor-icons/react';
 import {
   BaseEdge,
   EdgeLabelRenderer,
   Position,
   type EdgeProps,
 } from '@xyflow/react';
+import { useI18n } from '../lib/i18n';
 
 export interface ArchEdgeRoutingData {
   /** Intermediate orthogonal control points (excluding live source/target endpoints). */
@@ -25,6 +27,10 @@ export interface ArchEdgeRoutingData {
   /** Label style metadata */
   active?: boolean;
   strong?: boolean;
+  commentCount?: number;
+  selected?: boolean;
+  onSelectEdge?: () => void;
+  onInspectEdge?: () => void;
   [key: string]: unknown;
 }
 
@@ -252,6 +258,7 @@ export const ArchEdge = React.memo(function ArchEdge({
   label,
   data,
 }: EdgeProps) {
+  const { t } = useI18n();
   const routing = data as ArchEdgeRoutingData | undefined;
   const pts = computePoints(
     sourceX,
@@ -271,29 +278,62 @@ export const ArchEdge = React.memo(function ArchEdge({
   const labelY = isShortStraightH ? rawLabelY - 16 : rawLabelY;
   const active = routing?.active ?? true;
   const strong = routing?.strong ?? false;
+  const commentCount = routing?.commentCount ?? 0;
+  const isSelected = Boolean(routing?.selected);
+  const hasInteractiveLabel = Boolean(label) || commentCount > 0;
 
   return (
     <>
       <BaseEdge id={id} path={edgePath} style={style} markerEnd={markerEnd} />
-      {label && (
+      {hasInteractiveLabel && (
         <EdgeLabelRenderer>
           <div
             style={{
               position: 'absolute',
               transform: `translate(-50%, -50%) translate(${labelX}px,${labelY}px)`,
-              pointerEvents: 'none',
-              zIndex: 20,
+              pointerEvents: 'all',
+              zIndex: isSelected ? 25 : 20,
             }}
-            className={[
-              'rounded-md border px-2 py-0.5 text-[11px] leading-tight whitespace-nowrap shadow-2xs',
-              active
-                ? strong
-                  ? 'border-slate-300 bg-white/95 font-semibold text-slate-800'
-                  : 'border-slate-200 bg-white/95 font-medium text-slate-600'
-                : 'border-slate-200/70 bg-white/70 text-slate-400',
-            ].join(' ')}
+            onClick={(ev) => {
+              ev.stopPropagation();
+              routing?.onSelectEdge?.();
+            }}
+            onDoubleClick={(ev) => {
+              ev.stopPropagation();
+              routing?.onInspectEdge?.();
+            }}
+            className="nodrag nopan inline-flex items-center gap-1 cursor-pointer"
           >
-            {label}
+            {label && (
+              <span
+                className={[
+                  'rounded-md border px-2 py-0.5 text-[11px] leading-tight whitespace-nowrap shadow-2xs transition-colors duration-150',
+                  isSelected
+                    ? 'border-blue-500 bg-blue-50/95 font-semibold text-blue-900 ring-2 ring-blue-600/70'
+                    : active
+                      ? strong
+                        ? 'border-slate-300 bg-white/95 font-semibold text-slate-800 hover:border-blue-400'
+                        : 'border-slate-200 bg-white/95 font-medium text-slate-600 hover:border-blue-400'
+                      : 'border-slate-200/70 bg-white/70 text-slate-400',
+                ].join(' ')}
+              >
+                {label}
+              </span>
+            )}
+            {commentCount > 0 && (
+              <button
+                type="button"
+                onClick={(ev) => {
+                  ev.stopPropagation();
+                  routing?.onInspectEdge?.();
+                }}
+                aria-label={t('graph.openCommentsAria', { count: commentCount })}
+                className="inline-flex items-center gap-0.5 rounded-full bg-rose-600 px-1.5 py-0.5 text-[10.5px] font-semibold text-white shadow-sm tabular-nums transition-transform duration-150 hover:scale-105 cursor-pointer"
+              >
+                <ChatCircleDots size={11} weight="fill" aria-hidden="true" />
+                {commentCount}
+              </button>
+            )}
           </div>
         </EdgeLabelRenderer>
       )}

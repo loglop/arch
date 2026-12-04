@@ -288,9 +288,13 @@ function computeErCanvasLayout(
 
   // Route orthogonal edges cleanly using ArchEdge patterns
   const pairBusCounter = new Map<string, number>();
+  const relPairIndex = new Map<string, number>();
   const channelCounter = { left: 0, right: 0 };
 
   const edges: Edge[] = visibleRels.map((rel) => {
+    const pairKey = `${rel.from}->${rel.to}`;
+    const edgeIndex = relPairIndex.get(pairKey) ?? 0;
+    relPairIndex.set(pairKey, edgeIndex + 1);
     const src = rectMap.get(rel.from)!;
     const dst = rectMap.get(rel.to)!;
     const active = evalCondition(rel.when, decisions);
@@ -369,6 +373,7 @@ function computeErCanvasLayout(
       data: {
         ...routing,
         rel,
+        edgeIndex,
       },
     };
   });
@@ -616,10 +621,25 @@ function ErCanvasInner({
     }
   }, [layoutResult, er.id, fitView]);
 
-  // Smoothly focus & center jumped-to entity (skipping overview fitView to avoid camera race)
+  // Smoothly focus & center jumped-to entity or relation edge (skipping overview fitView to avoid camera race)
   useEffect(() => {
     if (!focusRequest || focusRequest.diagram !== er.id) return;
     if (lastFocusSeqRef.current === focusRequest.seq) return;
+    if (focusRequest.kind === 'edge' && focusRequest.edgeFrom && focusRequest.edgeTo) {
+      const a = nodes.find((n) => n.id === focusRequest.edgeFrom);
+      const b = nodes.find((n) => n.id === focusRequest.edgeTo);
+      if (!a || !b) return;
+      lastFocusSeqRef.current = focusRequest.seq;
+      fitDoneRef.current = er.id;
+      const ax = a.position.x + Number(a.measured?.width ?? a.style?.width ?? CARD_W) / 2;
+      const ay = a.position.y + Number(a.measured?.height ?? 180) / 2;
+      const bx = b.position.x + Number(b.measured?.width ?? b.style?.width ?? CARD_W) / 2;
+      const by = b.position.y + Number(b.measured?.height ?? 180) / 2;
+      setTimeout(() => {
+        setCenter((ax + bx) / 2, (ay + by) / 2, { zoom: 0.9, duration: 300 });
+      }, 30);
+      return;
+    }
     const targetNode = nodes.find((n) => n.id === focusRequest.id);
     if (!targetNode) return;
     lastFocusSeqRef.current = focusRequest.seq;
@@ -648,19 +668,70 @@ function ErCanvasInner({
 
   const hasFocusFilter = focusSeedId !== null;
 
+  const edgeComments = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const c of comments) {
+      if (c.status === 'open' && c.target.kind === 'edge' && c.target.diagram === er.id) {
+        const key = `${c.target.from}->${c.target.to}#${c.target.edgeIndex ?? 0}`;
+        map.set(key, (map.get(key) ?? 0) + 1);
+      }
+    }
+    return map;
+  }, [comments, er.id]);
+
   const edges = useMemo(() => {
-    if (!hasFocusFilter) return baseEdges;
     return baseEdges.map((e) => {
-      const connected = e.source === focusSeedId || e.target === focusSeedId;
-      const meta = e.data as { active?: boolean } | undefined;
+      const meta = e.data as { active?: boolean; rel?: ErIr['relations'][number]; edgeIndex?: number } | undefined;
+      const rel = meta?.rel;
+      const edgeIdx = meta?.edgeIndex ?? 0;
+      const commentCount = rel
+        ? (edgeComments.get(`${rel.from}->${rel.to}#${edgeIdx}`) ?? 0)
+        : 0;
+      const isSelected = Boolean(
+        rel &&
+          selectedTarget?.kind === 'edge' &&
+          selectedTarget.diagram === er.id &&
+          selectedTarget.from === rel.from &&
+          selectedTarget.to === rel.to &&
+          (selectedTarget.edgeIndex ?? 0) === edgeIdx
+      );
+      const edgeTarget: CommentTarget | null = rel
+        ? {
+            kind: 'edge',
+            diagram: er.id,
+            from: rel.from,
+            to: rel.to,
+            edgeIndex: edgeIdx,
+          }
+        : null;
+      const interactiveData = {
+        ...e.data,
+        commentCount,
+        selected: isSelected,
+        onSelectEdge: edgeTarget ? () => onSelectTarget(edgeTarget) : undefined,
+        onInspectEdge: edgeTarget ? () => onInspectTarget(edgeTarget) : undefined,
+      };
+
+      if (!hasFocusFilter) {
+        return {
+          ...e,
+          zIndex: isSelected ? 18 : e.zIndex,
+          style: isSelected
+            ? { ...e.style, stroke: '#1D4ED8', strokeWidth: 2.4, opacity: 1 }
+            : e.style,
+          data: interactiveData,
+        };
+      }
+      const connected = isSelected || e.source === focusSeedId || e.target === focusSeedId;
       const edgeActive = meta?.active ?? true;
       if (connected) {
         const stroke = edgeActive ? '#1D4ED8' : '#94A3B8';
         return {
           ...e,
-          zIndex: 15,
+          zIndex: isSelected ? 18 : 15,
           style: { ...e.style, stroke, strokeWidth: 2.3, opacity: 1 },
           markerEnd: { type: MarkerType.ArrowClosed, color: stroke, width: 15, height: 15 },
+          data: interactiveData,
         };
       }
       return {
@@ -669,9 +740,19 @@ function ErCanvasInner({
         label: undefined,
         style: { ...e.style, stroke: '#CBD5E1', strokeWidth: 1.2, opacity: 0.22 },
         markerEnd: { type: MarkerType.ArrowClosed, color: '#CBD5E1', width: 12, height: 12 },
+        data: interactiveData,
       };
     });
-  }, [baseEdges, hasFocusFilter, focusSeedId]);
+  }, [
+    baseEdges,
+    hasFocusFilter,
+    focusSeedId,
+    edgeComments,
+    selectedTarget,
+    er.id,
+    onSelectTarget,
+    onInspectTarget,
+  ]);
 
   const entityComments = useMemo(() => {
     const map = new Map<string, number>();
@@ -711,8 +792,10 @@ function ErCanvasInner({
           decisions={usedDecisions}
           values={decisions}
           renderMode={renderMode}
+          comments={comments}
           onChangeDecision={onChangeDecision}
           onToggleRenderMode={onToggleRenderMode}
+          onInspectDecision={(id) => onInspectTarget({ kind: 'decision', id })}
         />
 
         {/* Compact ER Canvas Header */}
@@ -802,6 +885,30 @@ function ErCanvasInner({
             onPaneClick={() => onSelectTarget(null)}
             onNodeClick={(_, n) => onSelectTarget({ kind: 'node', diagram: er.id, id: n.id })}
             onNodeDoubleClick={(_, n) => onInspectTarget({ kind: 'node', diagram: er.id, id: n.id })}
+            onEdgeClick={(_, e) => {
+              const meta = e.data as { rel?: ErIr['relations'][number]; edgeIndex?: number } | undefined;
+              if (meta?.rel) {
+                onSelectTarget({
+                  kind: 'edge',
+                  diagram: er.id,
+                  from: meta.rel.from,
+                  to: meta.rel.to,
+                  edgeIndex: meta.edgeIndex ?? 0,
+                });
+              }
+            }}
+            onEdgeDoubleClick={(_, e) => {
+              const meta = e.data as { rel?: ErIr['relations'][number]; edgeIndex?: number } | undefined;
+              if (meta?.rel) {
+                onInspectTarget({
+                  kind: 'edge',
+                  diagram: er.id,
+                  from: meta.rel.from,
+                  to: meta.rel.to,
+                  edgeIndex: meta.edgeIndex ?? 0,
+                });
+              }
+            }}
             onNodeMouseEnter={(_, n) => setHoveredEntityId(n.id)}
             onNodeMouseLeave={() => setHoveredEntityId(null)}
             nodesDraggable={false}

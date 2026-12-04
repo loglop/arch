@@ -5,6 +5,7 @@ import { Switch } from '@base-ui/react/switch';
 import { Tooltip } from '@base-ui/react/tooltip';
 import {
   CaretDown,
+  ChatCircleDots,
   Check,
   Eye,
   EyeSlash,
@@ -12,7 +13,7 @@ import {
   SlidersHorizontal,
   Sparkle,
 } from '@phosphor-icons/react';
-import type { DecisionDef, DecisionValue, PresetDef } from '../types/arch';
+import type { CommentEntry, DecisionDef, DecisionValue, PresetDef } from '../types/arch';
 import { useI18n } from '../lib/i18n';
 
 export function RenderModeToggle({
@@ -221,6 +222,48 @@ export function InlineDecisionControl({
   );
 }
 
+function buildDecisionCommentCounts(comments?: CommentEntry[]): Map<string, number> {
+  const map = new Map<string, number>();
+  if (!comments) return map;
+  for (const c of comments) {
+    if (c.status === 'open' && c.target.kind === 'decision') {
+      map.set(c.target.id, (map.get(c.target.id) ?? 0) + 1);
+    }
+  }
+  return map;
+}
+
+function DecisionCommentButton({
+  decision,
+  count,
+  onInspect,
+}: {
+  decision: DecisionDef;
+  count: number;
+  onInspect: (id: string) => void;
+}) {
+  const { t } = useI18n();
+  return (
+    <button
+      type="button"
+      onPointerDown={(e) => e.stopPropagation()}
+      onClick={(e) => {
+        e.stopPropagation();
+        onInspect(decision.id);
+      }}
+      aria-label={t('controls.commentDecisionAria', { title: decision.title })}
+      className={
+        count > 0
+          ? 'nodrag nopan inline-flex h-6 items-center gap-0.5 rounded-full bg-rose-600 px-1.5 text-[10.5px] font-semibold text-white shadow-2xs tabular-nums transition-colors hover:bg-rose-700 cursor-pointer'
+          : 'nodrag nopan inline-flex h-6 w-6 items-center justify-center rounded-md text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700 cursor-pointer'
+      }
+    >
+      <ChatCircleDots size={count > 0 ? 11 : 13} weight={count > 0 ? 'fill' : 'regular'} aria-hidden="true" />
+      {count > 0 && <span>{count}</span>}
+    </button>
+  );
+}
+
 /**
  * Floating top-right control bar rendered INSIDE a stateful GraphCanvas.
  * Only shown when the graph actually uses `when` branches.
@@ -232,9 +275,11 @@ export function GraphCanvasOverlay({
   activePreset,
   renderMode,
   metrics,
+  comments,
   onChangeDecision,
   onApplyPreset,
   onToggleRenderMode,
+  onInspectDecision,
 }: {
   decisions: DecisionDef[];
   values: Record<string, DecisionValue>;
@@ -242,12 +287,15 @@ export function GraphCanvasOverlay({
   activePreset?: string | null;
   renderMode: string;
   metrics: { label: string; value: number }[];
+  comments?: CommentEntry[];
   onChangeDecision: (id: string, value: DecisionValue) => void;
   onApplyPreset: (preset: PresetDef) => void;
   onToggleRenderMode: (mode: 'ghost' | 'clean') => void;
+  onInspectDecision?: (decisionId: string) => void;
 }) {
   const { t } = useI18n();
   if (decisions.length === 0) return null;
+  const decisionComments = buildDecisionCommentCounts(comments);
 
   return (
     <div
@@ -312,24 +360,33 @@ export function GraphCanvasOverlay({
               </div>
               {decisions.map((d) => (
                 <div key={d.id} className="flex flex-col gap-1">
-                  <div className="flex items-center justify-between text-[12px] text-slate-600">
-                    <span className="font-medium text-slate-800">{d.title}</span>
-                    <span
-                      className={
-                        d.status === 'confirmed'
-                          ? 'inline-flex items-center gap-1 font-medium text-emerald-600'
-                          : 'text-slate-400'
-                      }
-                    >
-                      {d.status === 'confirmed' ? (
-                        <>
-                          <LockSimple size={11} weight="fill" aria-hidden="true" />
-                          {t('controls.statusConfirmed')}
-                        </>
-                      ) : (
-                        t('controls.statusPending')
+                  <div className="flex items-center justify-between gap-2 text-[12px] text-slate-600">
+                    <span className="truncate font-medium text-slate-800">{d.title}</span>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <span
+                        className={
+                          d.status === 'confirmed'
+                            ? 'inline-flex items-center gap-1 font-medium text-emerald-600'
+                            : 'text-slate-400'
+                        }
+                      >
+                        {d.status === 'confirmed' ? (
+                          <>
+                            <LockSimple size={11} weight="fill" aria-hidden="true" />
+                            {t('controls.statusConfirmed')}
+                          </>
+                        ) : (
+                          t('controls.statusPending')
+                        )}
+                      </span>
+                      {onInspectDecision && (
+                        <DecisionCommentButton
+                          decision={d}
+                          count={decisionComments.get(d.id) ?? 0}
+                          onInspect={onInspectDecision}
+                        />
                       )}
-                    </span>
+                    </div>
                   </div>
                   <InlineDecisionControl
                     decision={d}
@@ -357,17 +414,22 @@ export function ContextualBranchBar({
   decisions,
   values,
   renderMode,
+  comments,
   onChangeDecision,
   onToggleRenderMode,
+  onInspectDecision,
 }: {
   decisions: DecisionDef[];
   values: Record<string, DecisionValue>;
   renderMode: string;
+  comments?: CommentEntry[];
   onChangeDecision: (id: string, value: DecisionValue) => void;
   onToggleRenderMode: (mode: 'ghost' | 'clean') => void;
+  onInspectDecision?: (decisionId: string) => void;
 }) {
   const { t } = useI18n();
   if (decisions.length === 0) return null;
+  const decisionComments = buildDecisionCommentCounts(comments);
 
   return (
     <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50/75 px-4 py-2">
@@ -377,12 +439,20 @@ export function ContextualBranchBar({
           {t('controls.viewDecisionsLabel')}
         </span>
         {decisions.map((d) => (
-          <InlineDecisionControl
-            key={d.id}
-            decision={d}
-            value={values[d.id]}
-            onChange={onChangeDecision}
-          />
+          <div key={d.id} className="inline-flex items-center gap-0.5">
+            <InlineDecisionControl
+              decision={d}
+              value={values[d.id]}
+              onChange={onChangeDecision}
+            />
+            {onInspectDecision && (
+              <DecisionCommentButton
+                decision={d}
+                count={decisionComments.get(d.id) ?? 0}
+                onInspect={onInspectDecision}
+              />
+            )}
+          </div>
         ))}
       </div>
       <RenderModeToggle renderMode={renderMode} onToggle={onToggleRenderMode} />

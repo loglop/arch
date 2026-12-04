@@ -60,15 +60,17 @@ export const en = {
 
   // Standalone browser WASM mode
   'standalone.openLocalFolder': 'Open local folder',
-  'standalone.openLocalFolderReadOnly': 'Import local folder (read-only)',
+  'standalone.openLocalFolderReadOnly': 'Open local folder (read-only)',
   'standalone.initLocalFolder': 'Initialize starter project in local folder…',
   'standalone.openBuiltInShowcase': 'Open built-in showcase (Order Platform)',
   'standalone.privacyHint': '100% local WebAssembly — your files never leave your browser',
+  'standalone.fallbackPickerNote':
+    'You can drop a folder directly onto this window. Browser folder dialogs may say "Upload", but files stay 100% local in WASM.',
   'standalone.privacyShort': '100% local WASM · Files stay in browser',
   'standalone.badgeBuiltIn': 'Built-in Demo',
   'standalone.badgeLocalRw': 'Local Folder (Live)',
   'standalone.badgeLocalRo': 'Local Folder (Read-only)',
-  'standalone.dropHint': 'Drop a folder containing .arch files here to open locally',
+  'standalone.dropHint': 'Drop a folder containing .arch files anywhere in this window to open locally',
   'standalone.dropActive': 'Release to open .arch workspace in browser',
   'standalone.initDialogTitle': 'Initialize starter .arch project',
   'standalone.initDialogDesc':
@@ -76,10 +78,12 @@ export const en = {
   'standalone.initDialogPlaceholder': 'e.g. Order Fulfillment Architecture',
   'standalone.initDialogConfirm': 'Choose folder & initialize',
   'standalone.fsaUnsupported':
-    'Direct folder read/write requires a Chromium browser (Chrome, Edge, Arc). Using read-only import instead.',
+    'Direct folder read/write requires a Chromium browser (Chrome, Edge, Arc). Opening locally in read-only mode instead.',
   'standalone.noArchFilesFound': 'No .arch files found in the selected folder (depth ≤ 3).',
   'standalone.localRefreshed': 'Local folder rescanned',
-  'standalone.localWriteFallback': 'Saved in browser storage (folder is read-only)',
+  'standalone.localWriteFallback': 'Write permission unavailable — kept in session memory only (cleared on reload)',
+  'standalone.handlePermissionDenied':
+    'Folder access permission was declined. Please re-authorize or pick the folder again.',
 
   // Workspace Hub
   'hub.title': 'ArchDSL Workspace',
@@ -134,7 +138,10 @@ export const en = {
   'toast.workspaceOpened': 'Opened workspace: {title}',
   'toast.workspaceInited': 'Initialized & opened workspace: {title}',
   'toast.commentSaved': 'Comment saved to .arch/comments.json',
-  'toast.commentSavedBrowser': 'Comment saved to browser storage',
+  'toast.commentSavedBrowser': 'Comment kept in session memory (read-only: export comments.json to apply locally)',
+  'toast.commentsJsonExported': 'Exported comments.json — replace .arch/comments.json in your workspace to apply locally',
+  'toast.commentsJsonLoaded': 'Loaded {count} comments',
+  'toast.commentsJsonInvalid': 'Invalid comments.json file (missing comments array)',
   'toast.commentUpdated': 'Comment updated',
   'toast.exportedFile': 'Exported {filename}',
   'toast.exportCancelled': 'Export cancelled',
@@ -178,6 +185,7 @@ export const en = {
   'controls.branchesCount': 'Branches ({count})',
   'controls.graphDecisionsHeader': 'Diagram branch decisions (also switchable inside groups)',
   'controls.viewDecisionsLabel': 'View decisions',
+  'controls.commentDecisionAria': 'Inspect or comment on decision {title}',
 
   // GraphCanvas
   'graph.openCommentsAria': '{count} open comments',
@@ -285,10 +293,14 @@ export const en = {
   'inspector.chartBaselineLabel': 'Baseline',
   'inspector.groupSubtitle': 'Group · {count} nodes',
   'inspector.edgeSubtitle': 'Edge · {from} → {to}',
+  'inspector.erRelationSubtitle': 'ER Relation · {from} → {to}',
+  'inspector.milestoneSubtitle': 'Timeline milestone · {at}',
   'inspector.tentativeParens': ' (schedule tentative)',
   'inspector.entitySubtitle': 'Data entity · {count} fields',
   'inspector.participantSubtitle': 'Participant · {id}',
   'inspector.messageSubtitle': 'Message · {from} → {to}',
+  'inspector.seqNoteTitle': 'Sequence Note',
+  'inspector.seqNoteSubtitle': 'Sequence diagram note',
   'inspector.drawerCommentsAria': 'All comments drawer',
   'inspector.drawerInspectAria': 'Element inspector drawer',
   'inspector.titleAllComments': 'All Comments',
@@ -320,7 +332,11 @@ export const en = {
   'inspector.noTargetComments': 'No comments yet. Add your feedback below.',
   'inspector.commentPlaceholder': 'Write review feedback or requested changes (.arch/comments.json)',
   'inspector.commentPlaceholderBrowser':
-    'Write review feedback or requested changes (saved in browser storage)',
+    'Write review feedback (session memory only, cleared on reload; export as comments.json)',
+  'inspector.readonlyCommentsHint':
+    'Read-only (zero browser cache, cleared on reload): Safari & Firefox skip hidden .arch/ folders and cannot write to disk (use Chrome, Edge, Arc, or the desktop app for live sync). Drop comments.json onto the window, load it (⌘⇧. reveals .arch on macOS), or export to sync.',
+  'inspector.loadCommentsJson': 'Load comments.json',
+  'inspector.exportCommentsJson': 'Export comments.json',
   'inspector.addComment': 'Add comment',
   'inspector.editCommentAria': 'Edit comment text',
   'inspector.editShortcuts': '⌘/Ctrl+Enter Save · Esc Cancel',

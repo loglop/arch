@@ -9,6 +9,8 @@ import {
   CircleNotch,
   Code,
   Crosshair,
+  DownloadSimple,
+  FolderOpen,
   Funnel,
   Info,
   PaperPlaneRight,
@@ -64,6 +66,8 @@ interface InspectorDrawerProps {
   onOpenTableFilter: (filter: TableRefFilter) => void;
   onChangeDecision: (id: string, value: DecisionValue) => void;
   browserStorageMode?: boolean;
+  onImportCommentsJson?: () => void;
+  onExportCommentsJson?: () => void;
 }
 
 interface TargetDisplayInfo {
@@ -110,6 +114,15 @@ function describeCommentTarget(ir: WorkspaceIr, t: CommentTarget, locale: Locale
             };
           }
         }
+        const ms = tl.milestones.find((m) => m.id === t.id);
+        if (ms) {
+          return {
+            kindLabel: formatMessage(locale, 'inspector.kindTimeline'),
+            diagramTitle: tl.title,
+            elementTitle: `${ms.at} ${ms.title}`,
+            rawRef: `${t.diagram}#${t.id}`,
+          };
+        }
         return {
           kindLabel: formatMessage(locale, 'inspector.kindTimeline'),
           diagramTitle: tl.title,
@@ -121,7 +134,9 @@ function describeCommentTarget(ir: WorkspaceIr, t: CommentTarget, locale: Locale
       if (seq) {
         const p = seq.participants.find((x) => x.id === t.id);
         const st = seq.steps.find((x) => x.id === t.id);
-        const title = p?.title ?? (st && st.kind === 'message' ? st.label : t.id);
+        const title =
+          p?.title ??
+          (st ? (st.kind === 'message' ? st.label : st.text.slice(0, 48)) : t.id);
         return {
           kindLabel: formatMessage(locale, 'inspector.kindSequence'),
           diagramTitle: seq.title,
@@ -148,11 +163,32 @@ function describeCommentTarget(ir: WorkspaceIr, t: CommentTarget, locale: Locale
     }
     case 'edge': {
       const g = ir.graphs.find((x) => x.id === t.diagram);
-      const edge = g?.edges.find((e) => e.from === t.from && e.to === t.to);
+      if (g) {
+        const matched = g.edges.filter((e) => e.from === t.from && e.to === t.to);
+        const edge = matched[t.edgeIndex ?? 0] ?? matched[0];
+        return {
+          kindLabel: formatMessage(locale, 'inspector.kindEdge'),
+          diagramTitle: g.title,
+          elementTitle: edge?.label ? `${edge.label} (${t.from} → ${t.to})` : `${t.from} → ${t.to}`,
+          rawRef: `${t.diagram}: ${t.from} → ${t.to}`,
+        };
+      }
+      const er = ir.ers.find((x) => x.id === t.diagram);
+      if (er) {
+        const matched = er.relations.filter((r) => r.from === t.from && r.to === t.to);
+        const rel = matched[t.edgeIndex ?? 0] ?? matched[0];
+        const relLabel = rel ? (rel.label ? `${rel.cardinality} · ${rel.label}` : rel.cardinality) : '';
+        return {
+          kindLabel: formatMessage(locale, 'inspector.kindEdge'),
+          diagramTitle: er.title,
+          elementTitle: relLabel ? `${relLabel} (${t.from} → ${t.to})` : `${t.from} → ${t.to}`,
+          rawRef: `${t.diagram}: ${t.from} → ${t.to}`,
+        };
+      }
       return {
         kindLabel: formatMessage(locale, 'inspector.kindEdge'),
-        diagramTitle: g?.title ?? t.diagram,
-        elementTitle: edge?.label ? `${edge.label} (${t.from} → ${t.to})` : `${t.from} → ${t.to}`,
+        diagramTitle: t.diagram,
+        elementTitle: `${t.from} → ${t.to}`,
         rawRef: `${t.diagram}: ${t.from} → ${t.to}`,
       };
     }
@@ -295,6 +331,8 @@ export function InspectorDrawer({
   onOpenTableFilter,
   onChangeDecision,
   browserStorageMode = false,
+  onImportCommentsJson,
+  onExportCommentsJson,
 }: InspectorDrawerProps) {
   const { locale, t } = useI18n();
   const [draft, setDraft] = useState('');
@@ -393,21 +431,62 @@ export function InspectorDrawer({
     }
     if (activeTarget.kind === 'edge') {
       const g = ir.graphs.find((x) => x.id === activeTarget.diagram);
-      const edge = g?.edges.find((e) => e.from === activeTarget.from && e.to === activeTarget.to);
-      if (!edge) return null;
+      if (g) {
+        const matched = g.edges.filter((e) => e.from === activeTarget.from && e.to === activeTarget.to);
+        const edge = matched[activeTarget.edgeIndex ?? 0] ?? matched[0];
+        if (edge) {
+          return {
+            title: edge.label || `${edge.from} → ${edge.to}`,
+            subtitle: t('inspector.edgeSubtitle', { from: edge.from, to: edge.to }),
+            fields: [] as { label: string; value: string }[],
+            note: edge.note ?? null,
+            links: [
+              { diagram: activeTarget.diagram, element: edge.from },
+              { diagram: activeTarget.diagram, element: edge.to },
+            ],
+          };
+        }
+      }
+      const er = ir.ers.find((x) => x.id === activeTarget.diagram);
+      if (er) {
+        const matched = er.relations.filter(
+          (r) => r.from === activeTarget.from && r.to === activeTarget.to
+        );
+        const rel = matched[activeTarget.edgeIndex ?? 0] ?? matched[0];
+        if (rel) {
+          return {
+            title: rel.label ? `${rel.cardinality} · ${rel.label}` : rel.cardinality,
+            subtitle: t('inspector.erRelationSubtitle', { from: rel.from, to: rel.to }),
+            fields: [] as { label: string; value: string }[],
+            note: null,
+            links: [
+              { diagram: activeTarget.diagram, element: rel.from },
+              { diagram: activeTarget.diagram, element: rel.to },
+            ],
+          };
+        }
+      }
+      return null;
+    }
+    if (activeTarget.kind === 'decision') {
+      const dec = ir.decisions.find((d) => d.id === activeTarget.id);
+      if (!dec) return null;
       return {
-        title: edge.label || `${edge.from} → ${edge.to}`,
-        subtitle: t('inspector.edgeSubtitle', { from: edge.from, to: edge.to }),
-        fields: [] as { label: string; value: string }[],
-        note: edge.note ?? null,
-        links: [
-          { diagram: activeTarget.diagram, element: edge.from },
-          { diagram: activeTarget.diagram, element: edge.to },
-        ],
+        title: dec.title,
+        subtitle:
+          dec.status === 'confirmed'
+            ? t('controls.statusConfirmed')
+            : t('controls.statusPending'),
+        fields: dec.options.map((o) => ({
+          label: o.label,
+          value: o.note ? `${o.id} — ${o.note}` : o.id,
+        })),
+        note: dec.note ?? null,
+        links: [] as RefTarget[],
       };
     }
     if (activeTarget.kind === 'node') {
-      // Timeline bar
+      // Timeline bar or milestone
       const tl = ir.timelines.find((tItem) => tItem.id === activeTarget.diagram);
       if (tl) {
         for (const lane of tl.lanes) {
@@ -422,6 +501,16 @@ export function InspectorDrawer({
               links: bar.links,
             };
           }
+        }
+        const ms = tl.milestones.find((m) => m.id === activeTarget.id);
+        if (ms) {
+          return {
+            title: ms.title,
+            subtitle: t('inspector.milestoneSubtitle', { at: ms.at }),
+            fields: [] as { label: string; value: string }[],
+            note: ms.note ?? null,
+            links: [] as RefTarget[],
+          };
         }
       }
       // ER entity
@@ -441,7 +530,7 @@ export function InspectorDrawer({
           };
         }
       }
-      // Sequence participant or step
+      // Sequence participant or step (message / note)
       const seq = ir.sequences.find((s) => s.id === activeTarget.diagram);
       if (seq) {
         const p = seq.participants.find((x) => x.id === activeTarget.id);
@@ -461,6 +550,15 @@ export function InspectorDrawer({
             subtitle: t('inspector.messageSubtitle', { from: st.from, to: st.to }),
             fields: [] as { label: string; value: string }[],
             note: st.note ?? null,
+            links: [] as RefTarget[],
+          };
+        }
+        if (st && st.kind === 'note') {
+          return {
+            title: st.over.length > 0 ? `[${st.over.join(' · ')}]` : t('inspector.seqNoteTitle'),
+            subtitle: t('inspector.seqNoteSubtitle'),
+            fields: [] as { label: string; value: string }[],
+            note: st.text,
             links: [] as RefTarget[],
           };
         }
@@ -573,6 +671,33 @@ export function InspectorDrawer({
                     </button>
                   ))}
                 </div>
+                {browserStorageMode && (onImportCommentsJson || onExportCommentsJson) && (
+                  <div className="mt-2 space-y-2 rounded-lg border border-amber-200/80 bg-amber-50/70 px-2.5 py-2 text-[11px] text-amber-900">
+                    <p className="leading-relaxed">{t('inspector.readonlyCommentsHint')}</p>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {onImportCommentsJson && (
+                        <button
+                          type="button"
+                          onClick={onImportCommentsJson}
+                          className="inline-flex h-6 items-center gap-1 rounded-md border border-amber-300 bg-white px-2 text-[11px] font-medium text-amber-900 transition-colors hover:bg-amber-100/70 cursor-pointer"
+                        >
+                          <FolderOpen size={12} aria-hidden="true" />
+                          <span>{t('inspector.loadCommentsJson')}</span>
+                        </button>
+                      )}
+                      {onExportCommentsJson && (
+                        <button
+                          type="button"
+                          onClick={onExportCommentsJson}
+                          className="inline-flex h-6 items-center gap-1 rounded-md border border-amber-300 bg-white px-2 text-[11px] font-medium text-amber-900 transition-colors hover:bg-amber-100/70 cursor-pointer"
+                        >
+                          <DownloadSimple size={12} aria-hidden="true" />
+                          <span>{t('inspector.exportCommentsJson')}</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* All Comments List */}
@@ -954,7 +1079,19 @@ export function InspectorDrawer({
                     }
                     className="w-full resize-none rounded-lg border border-slate-200 bg-white px-3 py-2 text-[13px] text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none"
                   />
-                  <div className="mt-2 flex items-center justify-end">
+                  <div className="mt-2 flex items-center justify-between gap-2">
+                    {browserStorageMode && onExportCommentsJson ? (
+                      <button
+                        type="button"
+                        onClick={onExportCommentsJson}
+                        className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-[12px] font-medium text-slate-700 transition-colors duration-150 hover:bg-slate-100 hover:text-slate-900 cursor-pointer"
+                      >
+                        <DownloadSimple size={13} aria-hidden="true" />
+                        <span>{t('inspector.exportCommentsJson')}</span>
+                      </button>
+                    ) : (
+                      <span />
+                    )}
                     <button
                       type="submit"
                       disabled={submitting || !draft.trim()}

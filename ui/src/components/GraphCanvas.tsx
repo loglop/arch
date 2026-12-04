@@ -67,6 +67,7 @@ import { RefLinkChip } from './RefLinkChip';
 interface GraphInteractionCtxValue {
   graphId: string;
   selectedNodeId: string | null;
+  selectedGroupId: string | null;
   highlightedIds: Set<string>;
   hasFocusFilter: boolean;
   renderMode: string;
@@ -77,11 +78,13 @@ interface GraphInteractionCtxValue {
   onOpenTableFilter: (filter: TableRefFilter) => void;
   onChangeDecision: (id: string, value: DecisionValue) => void;
   onInspectNode: (nodeId: string) => void;
+  onInspectGroup: (groupId: string) => void;
 }
 
 const GraphInteractionCtx = createContext<GraphInteractionCtxValue>({
   graphId: '',
   selectedNodeId: null,
+  selectedGroupId: null,
   highlightedIds: new Set(),
   hasFocusFilter: false,
   renderMode: 'ghost',
@@ -92,6 +95,7 @@ const GraphInteractionCtx = createContext<GraphInteractionCtxValue>({
   onOpenTableFilter: () => {},
   onChangeDecision: () => {},
   onInspectNode: () => {},
+  onInspectGroup: () => {},
 });
 
 interface ArchNodeData {
@@ -197,13 +201,19 @@ const ArchNodeCard = React.memo(function ArchNodeCard({ data }: NodeProps) {
       <Handle type="source" position={Position.Right} id="right-out" className={handleCls} />
 
       {commentCount > 0 && (
-        <span
-          className="absolute -top-2.5 -right-2.5 inline-flex items-center gap-0.5 rounded-full bg-rose-600 px-1.5 py-0.5 text-[11px] font-semibold text-white shadow-sm tabular-nums"
+        <button
+          type="button"
+          onPointerDown={(ev) => ev.stopPropagation()}
+          onClick={(ev) => {
+            ev.stopPropagation();
+            onInspectNode(node.id);
+          }}
+          className="nodrag nopan absolute -top-2.5 -right-2.5 z-20 inline-flex items-center gap-0.5 rounded-full bg-rose-600 px-1.5 py-0.5 text-[11px] font-semibold text-white shadow-sm tabular-nums transition-transform duration-150 hover:scale-105 cursor-pointer"
           aria-label={t('graph.openCommentsAria', { count: commentCount })}
         >
           <ChatCircleDots size={12} weight="fill" aria-hidden="true" />
           {commentCount}
-        </span>
+        </button>
       )}
 
       <div className="flex items-start justify-between gap-2">
@@ -468,20 +478,31 @@ const ArchChoiceRail = React.memo(function ArchChoiceRail({ data }: NodeProps) {
 });
 
 const ArchGroupBox = React.memo(function ArchGroupBox({ data }: NodeProps) {
+  const { t } = useI18n();
   const d = data as ArchGroupData;
-  const { decisions, groupDecisions, onChangeDecision } = useContext(GraphInteractionCtx);
+  const { selectedGroupId, decisions, groupDecisions, onChangeDecision, onInspectGroup } =
+    useContext(GraphInteractionCtx);
   const inlineDecisions = groupDecisions.get(d.groupId) ?? [];
+  const isSelected = selectedGroupId === d.groupId;
 
   return (
     <div
       className={[
-        'h-full w-full rounded-2xl border transition-opacity',
-        d.active
-          ? 'border-slate-200/90 bg-slate-50/75'
-          : 'border-dashed border-slate-200 bg-slate-50/35 opacity-50',
+        'h-full w-full rounded-2xl border transition-all duration-150',
+        isSelected
+          ? 'border-blue-500 bg-blue-50/35 ring-2 ring-blue-600/70'
+          : d.active
+            ? 'border-slate-200/90 bg-slate-50/75'
+            : 'border-dashed border-slate-200 bg-slate-50/35 opacity-50',
       ].join(' ')}
     >
-      <div className="flex items-center justify-between gap-2 px-4 py-2 border-b border-slate-200/70">
+      <div
+        onDoubleClick={(ev) => {
+          ev.stopPropagation();
+          onInspectGroup(d.groupId);
+        }}
+        className="flex items-center justify-between gap-2 px-4 py-2 border-b border-slate-200/70 cursor-pointer"
+      >
         <span className="truncate text-[12px] font-semibold tracking-tight text-slate-700">
           {d.title}
         </span>
@@ -496,10 +517,19 @@ const ArchGroupBox = React.memo(function ArchGroupBox({ data }: NodeProps) {
             />
           ))}
           {d.commentCount > 0 && (
-            <span className="inline-flex items-center gap-1 rounded-full bg-rose-100 px-2 py-0.5 text-[11px] font-medium text-rose-700 tabular-nums">
+            <button
+              type="button"
+              onPointerDown={(ev) => ev.stopPropagation()}
+              onClick={(ev) => {
+                ev.stopPropagation();
+                onInspectGroup(d.groupId);
+              }}
+              aria-label={t('graph.openCommentsAria', { count: d.commentCount })}
+              className="nodrag nopan inline-flex items-center gap-1 rounded-full bg-rose-600 px-2 py-0.5 text-[11px] font-semibold text-white shadow-2xs tabular-nums transition-transform duration-150 hover:scale-105 cursor-pointer"
+            >
               <ChatCircleDots size={12} weight="fill" aria-hidden="true" />
               {d.commentCount}
-            </span>
+            </button>
           )}
         </div>
       </div>
@@ -578,6 +608,10 @@ function GraphCanvasInner(props: GraphCanvasProps) {
     selectedTarget?.kind === 'node' && selectedTarget.diagram === graph.id
       ? selectedTarget.id
       : null;
+  const selectedGroupId =
+    selectedTarget?.kind === 'group' && selectedTarget.diagram === graph.id
+      ? selectedTarget.id
+      : null;
 
   // Compute which decisions belong to each group and to this graph overall
   const { groupDecisions, graphDecisions } = useMemo(() => {
@@ -641,6 +675,7 @@ function GraphCanvasInner(props: GraphCanvasProps) {
     () => ({
       graphId: graph.id,
       selectedNodeId,
+      selectedGroupId,
       highlightedIds,
       hasFocusFilter,
       renderMode,
@@ -652,10 +687,13 @@ function GraphCanvasInner(props: GraphCanvasProps) {
       onChangeDecision,
       onInspectNode: (nodeId: string) =>
         onInspectTarget({ kind: 'node', diagram: graph.id, id: nodeId }),
+      onInspectGroup: (groupId: string) =>
+        onInspectTarget({ kind: 'group', diagram: graph.id, id: groupId }),
     }),
     [
       graph.id,
       selectedNodeId,
+      selectedGroupId,
       highlightedIds,
       hasFocusFilter,
       renderMode,
@@ -673,13 +711,13 @@ function GraphCanvasInner(props: GraphCanvasProps) {
     const cSig = comments
       .filter(
         (c) =>
-          (c.target.kind === 'node' || c.target.kind === 'group') &&
+          (c.target.kind === 'node' || c.target.kind === 'group' || c.target.kind === 'edge') &&
           c.target.diagram === graph.id
       )
       .map((c) => `${c.id}:${c.status}`)
       .join('|');
-    return JSON.stringify([ir.hash, graph.id, decisions, renderMode, showResolved, cSig]);
-  }, [ir.hash, graph.id, decisions, renderMode, showResolved, comments]);
+    return JSON.stringify([ir.hash, graph.id, decisions, renderMode, cSig]);
+  }, [ir.hash, graph.id, decisions, renderMode, comments]);
 
   const latestInputsRef = useRef({ graph, ir, decisions, renderMode, comments });
   latestInputsRef.current = { graph, ir, decisions, renderMode, comments };
@@ -719,21 +757,73 @@ function GraphCanvasInner(props: GraphCanvasProps) {
     };
   }, [semanticKey, fitView]);
 
+  const edgeComments = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const c of comments) {
+      if (c.status === 'open' && c.target.kind === 'edge' && c.target.diagram === graph.id) {
+        const key = `${c.target.from}->${c.target.to}#${c.target.edgeIndex ?? 0}`;
+        map.set(key, (map.get(key) ?? 0) + 1);
+      }
+    }
+    return map;
+  }, [comments, graph.id]);
+
   const edges = useMemo(() => {
     const filtered = hardDepsOnly
       ? baseEdges.filter((e) => (e.data as { edge?: EdgeIr } | undefined)?.edge?.kind !== 'dashed')
       : baseEdges;
-    if (!hasFocusFilter) return filtered;
     return filtered.map((e) => {
-      const meta = e.data as { edge?: EdgeIr; active?: boolean; rawLabel?: string } | undefined;
+      const meta = e.data as
+        | { edge?: EdgeIr; edgeIndex?: number; active?: boolean; rawLabel?: string }
+        | undefined;
+      const rawEdge = meta?.edge;
+      const edgeIdx = meta?.edgeIndex ?? 0;
+      const commentCount = rawEdge
+        ? (edgeComments.get(`${rawEdge.from}->${rawEdge.to}#${edgeIdx}`) ?? 0)
+        : 0;
+      const isSelected = Boolean(
+        rawEdge &&
+          selectedTarget?.kind === 'edge' &&
+          selectedTarget.diagram === graph.id &&
+          selectedTarget.from === rawEdge.from &&
+          selectedTarget.to === rawEdge.to &&
+          (selectedTarget.edgeIndex ?? 0) === edgeIdx
+      );
+      const edgeTarget: CommentTarget | null = rawEdge
+        ? {
+            kind: 'edge',
+            diagram: graph.id,
+            from: rawEdge.from,
+            to: rawEdge.to,
+            edgeIndex: edgeIdx,
+          }
+        : null;
+      const interactiveData = {
+        ...e.data,
+        commentCount,
+        selected: isSelected,
+        onSelectEdge: edgeTarget ? () => onSelectTarget(edgeTarget) : undefined,
+        onInspectEdge: edgeTarget ? () => onInspectTarget(edgeTarget) : undefined,
+      };
+
+      if (!hasFocusFilter) {
+        return {
+          ...e,
+          zIndex: isSelected ? 18 : e.zIndex,
+          style: isSelected
+            ? { ...e.style, stroke: '#1D4ED8', strokeWidth: 2.6, opacity: 1 }
+            : e.style,
+          data: interactiveData,
+        };
+      }
       const edgeActive = meta?.active ?? true;
-      const isStrong = meta?.edge?.kind === 'strong';
-      const isHighlighted = e.source === focusSeedId || e.target === focusSeedId;
+      const isStrong = rawEdge?.kind === 'strong';
+      const isHighlighted = isSelected || e.source === focusSeedId || e.target === focusSeedId;
       if (isHighlighted) {
         const stroke = edgeActive ? '#1D4ED8' : '#2563EB';
         return {
           ...e,
-          zIndex: 15,
+          zIndex: isSelected ? 18 : 15,
           label: meta?.rawLabel ?? e.label,
           animated: isStrong && edgeActive,
           style: {
@@ -749,6 +839,7 @@ function GraphCanvasInner(props: GraphCanvasProps) {
             width: 15,
             height: 15,
           },
+          data: interactiveData,
         };
       }
       return {
@@ -767,9 +858,20 @@ function GraphCanvasInner(props: GraphCanvasProps) {
           width: 11,
           height: 11,
         },
+        data: interactiveData,
       };
     });
-  }, [baseEdges, hardDepsOnly, hasFocusFilter, focusSeedId]);
+  }, [
+    baseEdges,
+    hardDepsOnly,
+    hasFocusFilter,
+    focusSeedId,
+    edgeComments,
+    selectedTarget,
+    graph.id,
+    onSelectTarget,
+    onInspectTarget,
+  ]);
 
   const onNodesChange = useCallback((changes: NodeChange[]) => {
     setNodes((prev) => applyNodeChanges(changes, prev));
@@ -889,9 +991,11 @@ function GraphCanvasInner(props: GraphCanvasProps) {
           activePreset={activePreset}
           renderMode={renderMode}
           metrics={metrics}
+          comments={comments}
           onChangeDecision={onChangeDecision}
           onApplyPreset={onApplyPreset}
           onToggleRenderMode={onToggleRenderMode}
+          onInspectDecision={(id) => onInspectTarget({ kind: 'decision', id })}
         />
 
         <ReactFlow
@@ -926,26 +1030,28 @@ function GraphCanvasInner(props: GraphCanvasProps) {
             onInspectTarget({ kind: 'node', diagram: graph.id, id: n.id });
           }}
           onEdgeClick={(_, e) => {
-            const raw = (e.data as { edge?: EdgeIr } | undefined)?.edge;
+            const meta = e.data as { edge?: EdgeIr; edgeIndex?: number } | undefined;
+            const raw = meta?.edge;
             if (raw) {
               onSelectTarget({
                 kind: 'edge',
                 diagram: graph.id,
                 from: raw.from,
                 to: raw.to,
-                edgeIndex: 0,
+                edgeIndex: meta?.edgeIndex ?? 0,
               });
             }
           }}
           onEdgeDoubleClick={(_, e) => {
-            const raw = (e.data as { edge?: EdgeIr } | undefined)?.edge;
+            const meta = e.data as { edge?: EdgeIr; edgeIndex?: number } | undefined;
+            const raw = meta?.edge;
             if (raw) {
               onInspectTarget({
                 kind: 'edge',
                 diagram: graph.id,
                 from: raw.from,
                 to: raw.to,
-                edgeIndex: 0,
+                edgeIndex: meta?.edgeIndex ?? 0,
               });
             }
           }}

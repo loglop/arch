@@ -155,6 +155,41 @@ jobs:
     needs: [web-assets, build-native]
     runs-on: ubuntu-latest
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Extract release notes from CHANGELOG.md
+        shell: bash
+        run: |
+          python3 - "${GITHUB_REF_NAME}" <<'PY'
+          import pathlib
+          import re
+          import sys
+
+          tag = sys.argv[1]
+          version = tag[1:] if tag.startswith("v") else tag
+
+          cargo_toml = pathlib.Path("Cargo.toml").read_text(encoding="utf-8")
+          m_ver = re.search(r'(?m)^version\s*=\s*"([^"]+)"', cargo_toml)
+          if not m_ver:
+              sys.exit("Could not find version in Cargo.toml")
+          if m_ver.group(1) != version:
+              sys.exit(f"Tag {tag} does not match Cargo.toml version {m_ver.group(1)}")
+
+          changelog = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8")
+          pattern = re.compile(
+              rf"(?ms)^## \[{re.escape(version)}\][^\n]*\n(.*?)(?=^## \[|\Z)"
+          )
+          m_notes = pattern.search(changelog)
+          if not m_notes or not m_notes.group(1).strip():
+              sys.exit(f"Missing or empty section '## [{version}]' in CHANGELOG.md")
+
+          notes = m_notes.group(1).strip() + "\n"
+          pathlib.Path("release-notes.md").write_text(notes, encoding="utf-8")
+          print(f"Extracted release notes for {tag} ({len(notes)} bytes):")
+          print(notes)
+          PY
+
       - name: Download all release assets
         uses: actions/download-artifact@v4
         with:
@@ -171,5 +206,6 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          generate_release_notes: true
+          body_path: release-notes.md
+          generate_release_notes: false
           files: release-assets/*

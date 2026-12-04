@@ -12,7 +12,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 license = "MIT"
 description = "Stateful Architecture Studio — ArchDSL compiler, interactive decision sandbox, native desktop app, HTTP/SSE server, and browser WASM engine"

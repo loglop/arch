@@ -9,7 +9,7 @@ import type {
   WorkspaceBundle,
   WorkspaceState,
 } from '../types/arch';
-import type { StandaloneSourceInfo } from './localRuntime';
+import type { DataTransferOpenResult, StandaloneSourceInfo } from './localRuntime';
 
 interface AppBridge {
   invoke: (action: string, payload?: unknown) => Promise<{ status: number; data: unknown }>;
@@ -223,12 +223,36 @@ export const standaloneHelpers = {
     const rt = await loadLocalRuntime();
     return rt.openLocalFileList(files, folderName);
   },
-  openDataTransfer: async (dt: DataTransfer): Promise<WorkspaceBundle> => {
+  openDataTransfer: async (dt: DataTransfer): Promise<DataTransferOpenResult> => {
+    if (import.meta.env.VITE_ARCH_MODE !== 'standalone') {
+      throw new Error('Standalone mode only');
+    }
+    // 在任何 await（含动态加载 localRuntime）之前同步捕获拖放句柄与条目，避免 drop 同步帧结束后被浏览器清空
+    const items = Array.from(dt.items ?? []);
+    const handlePromises = items
+      .map((item) => {
+        const fn = (item as DataTransferItem & { getAsFileSystemHandle?: () => Promise<unknown> })
+          .getAsFileSystemHandle;
+        return typeof fn === 'function' ? fn.call(item).catch(() => null) : null;
+      })
+      .filter((p): p is Promise<unknown> => p !== null);
+    const entries = items
+      .map((item) => {
+        const fn = (item as DataTransferItem & { webkitGetAsEntry?: () => unknown })
+          .webkitGetAsEntry;
+        return typeof fn === 'function' ? fn.call(item) : null;
+      })
+      .filter((e): e is unknown => e !== null);
+    const fallbackFiles = Array.from(dt.files ?? []);
+    const rt = await loadLocalRuntime();
+    return rt.openCapturedDataTransfer({ handlePromises, entries, fallbackFiles });
+  },
+  importCommentsJson: async (rawText: string): Promise<WorkspaceBundle> => {
     if (import.meta.env.VITE_ARCH_MODE !== 'standalone') {
       throw new Error('Standalone mode only');
     }
     const rt = await loadLocalRuntime();
-    return rt.openLocalDataTransfer(dt);
+    return rt.importCommentsJson(rawText);
   },
   initLocalFolder: async (
     title: string
@@ -255,12 +279,16 @@ export async function copyText(text: string): Promise<void> {
   await navigator.clipboard.writeText(text);
 }
 
-export async function downloadText(filename: string, text: string): Promise<void> {
+export async function downloadText(
+  filename: string,
+  text: string,
+  mime = 'text/markdown;charset=utf-8'
+): Promise<void> {
   if (window.__APP_BRIDGE__) {
     await window.__APP_BRIDGE__.invoke('save_text', { filename, text });
     return;
   }
-  const blob = new Blob([text], { type: 'text/markdown;charset=utf-8' });
+  const blob = new Blob([text], { type: mime });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;

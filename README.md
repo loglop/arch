@@ -10,7 +10,7 @@
 
 - **Live Browser Studio (Zero Backend / WASM)**: [https://arch.loglop.app](https://arch.loglop.app)
 - **Product Homepage**: [https://arch.loglop.org](https://arch.loglop.org)
-- **Releases**: [GitHub Releases (`v0.1.0`)](https://github.com/loglop/arch/releases)
+- **Releases**: [GitHub Releases (`v0.1.1`)](https://github.com/loglop/arch/releases) · [Changelog](./CHANGELOG.md)
 
 ---
 
@@ -31,7 +31,7 @@ Arch treats architecture as a **stateful single source of truth**:
 
 | Mode | Command / Entry | Highlights |
 | --- | --- | --- |
-| **1. Serverless Browser Studio (WASM)** | [https://arch.loglop.app](https://arch.loglop.app) | Runs `arch-wasm` entirely in your browser. Explore the built-in showcase immediately or open local `.arch` folders via the File System Access API — zero file uploads. |
+| **1. Serverless Browser Studio (WASM)** | [https://arch.loglop.app](https://arch.loglop.app) | Runs `arch-wasm` entirely in browser memory (zero uploads, zero browser storage cache). Explore the built-in showcase, drag-and-drop or open local `.arch` folders directly (full read/write on Chromium; read-only with `comments.json` load/drop/export on Safari & Firefox). |
 | **2. Native Desktop WebView GUI** | `arch` or `arch gui ./my-arch` | Zero-port native desktop window (macOS & Windows) backed by Rust + WebView with live filesystem watching. |
 | **3. Self-Contained HTTP / SSE Server** | `arch serve --host 127.0.0.1 --port 4180 --workspace ./my-arch` | Single binary with embedded web assets, SSE hot reload, built-in folder browser, and `--unix-socket` (or `ARCH_UNIX_SOCKET`) support for reverse proxies. |
 | **4. Agent & CI CLI** | `arch dsl`, `arch check`, `arch comments`, `arch resolve`, `arch export`, `arch init` | Self-documented CLI with JSON output for CI gates and AI agent loops. |
@@ -82,15 +82,15 @@ Run `arch dsl --list` or `arch dsl <topic>` (e.g. `arch dsl choice`, `arch dsl l
 
 ## Install
 
-### Download Prebuilt Releases (`v0.1.0`)
+### Download Prebuilt Releases (`v0.1.1`)
 
-Download the archive for your platform from [GitHub Releases](https://github.com/loglop/arch/releases/tag/v0.1.0) and verify with `SHA256SUMS.txt`:
+Download the archive for your platform from [GitHub Releases](https://github.com/loglop/arch/releases/tag/v0.1.1) and verify with `SHA256SUMS.txt`:
 
-- **macOS (Apple Silicon)**: `arch-v0.1.0-aarch64-apple-darwin.tar.gz` (Desktop GUI + Server + CLI)
-- **macOS (Intel)**: `arch-v0.1.0-x86_64-apple-darwin.tar.gz` (Desktop GUI + Server + CLI)
-- **Windows (x64)**: `arch-v0.1.0-x86_64-pc-windows-msvc.zip` (WebView2 GUI + Server + CLI)
-- **Linux (x64 static musl)**: `arch-v0.1.0-x86_64-unknown-linux-musl.tar.gz` (Headless Server + CLI)
-- **Self-Hosted Static Web Bundle**: `arch-v0.1.0-web-standalone.tar.gz` (Serverless WASM Studio)
+- **macOS (Apple Silicon)**: `arch-v0.1.1-aarch64-apple-darwin.tar.gz` (Desktop GUI + Server + CLI)
+- **macOS (Intel)**: `arch-v0.1.1-x86_64-apple-darwin.tar.gz` (Desktop GUI + Server + CLI)
+- **Windows (x64)**: `arch-v0.1.1-x86_64-pc-windows-msvc.zip` (WebView2 GUI + Server + CLI)
+- **Linux (x64 static musl)**: `arch-v0.1.1-x86_64-unknown-linux-musl.tar.gz` (Headless Server + CLI)
+- **Self-Hosted Static Web Bundle**: `arch-v0.1.1-web-standalone.tar.gz` (Serverless WASM Studio)
 
 ### Build from Source
 

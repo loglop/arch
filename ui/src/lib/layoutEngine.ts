@@ -679,13 +679,17 @@ export async function computeGraphLayout(
   );
 
   // Filter renderable edges first so we can coordinate shared buses & staggered corridors
+  const pairIndexCounter = new Map<string, number>();
   const activeEdgeSpecs = graph.edges
     .filter((e) => e.kind !== 'hidden' && visibleNodeIds.has(e.from) && visibleNodeIds.has(e.to))
     .map((e) => {
+      const pairKey = `${e.from}->${e.to}`;
+      const edgeIndex = pairIndexCounter.get(pairKey) ?? 0;
+      pairIndexCounter.set(pairKey, edgeIndex + 1);
       const fromActive = visibleNodes.find((n) => n.id === e.from)?.active ?? true;
       const toActive = visibleNodes.find((n) => n.id === e.to)?.active ?? true;
       const edgeActive = fromActive && toActive && evalCondition(e.when, decisions);
-      return { edge: e, edgeActive };
+      return { edge: e, edgeActive, edgeIndex };
     })
     .filter(({ edgeActive }) => !(renderMode === 'clean' && !edgeActive));
 
@@ -727,7 +731,7 @@ export async function computeGraphLayout(
   };
 
   const rfEdges: Edge[] = [];
-  for (const { edge: e, edgeActive } of activeEdgeSpecs) {
+  for (const { edge: e, edgeActive, edgeIndex } of activeEdgeSpecs) {
     const a = nodeBoxes.get(e.from);
     const b = nodeBoxes.get(e.to);
     if (!a || !b) continue;
@@ -908,6 +912,7 @@ export async function computeGraphLayout(
       },
       data: {
         edge: e,
+        edgeIndex,
         active: edgeActive,
         strong: isStrong,
         rawLabel: e.label ?? undefined,

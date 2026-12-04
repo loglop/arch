@@ -64,6 +64,10 @@ interface WindowWithFsa extends Window {
   }) => Promise<FsaDirectoryHandle>;
 }
 
+interface DataTransferItemWithFsaHandle extends DataTransferItem {
+  getAsFileSystemHandle?: () => Promise<FsaFileHandle | FsaDirectoryHandle | null>;
+}
+
 interface WebkitEntry {
   isFile: boolean;
   isDirectory: boolean;
@@ -121,19 +125,43 @@ const IGNORED_DIRS = new Set([
 const MAX_SCAN_DEPTH = 3;
 const POLL_INTERVAL_MS = 1500;
 
-const IDB_NAME = 'arch-standalone-store';
-const IDB_STORE = 'kv';
-const LS_PREFIX = 'arch.standalone.kv.v1:';
-const RECENT_KEY = 'recent-workspaces';
+const LEGACY_IDB_NAME = 'arch-standalone-store';
+const LEGACY_LS_PREFIXES = ['arch.standalone.kv.v1:', 'arch.tempLayout.v1:'];
 
 let wasmModulePromise: Promise<ArchWasmModule> | null = null;
 let activeSession: ActiveWorkspaceSession | null = null;
 let isInternalWrite = false;
-const sessionHandles = new Map<string, FsaDirectoryHandle>();
-const sessionReadonlyFiles = new Map<string, { name: string; files: [string, string][] }>();
+let legacyStoragePurged = false;
 const listeners = new Set<() => void>();
 let pollTimer: number | null = null;
 let pollInFlight = false;
+
+/** 静默清除历史版本遗留在浏览器内的工作区 IndexedDB / localStorage 缓存，做到零业务留痕。 */
+function purgeLegacyStandaloneStorage(): void {
+  if (legacyStoragePurged || typeof window === 'undefined') return;
+  legacyStoragePurged = true;
+  try {
+    if (typeof indexedDB !== 'undefined') {
+      indexedDB.deleteDatabase(LEGACY_IDB_NAME);
+    }
+  } catch {
+    // 忽略无痕模式或受限环境异常
+  }
+  try {
+    const toRemove: string[] = [];
+    for (let i = 0; i < window.localStorage.length; i++) {
+      const k = window.localStorage.key(i);
+      if (k && LEGACY_LS_PREFIXES.some((prefix) => k.startsWith(prefix))) {
+        toRemove.push(k);
+      }
+    }
+    for (const k of toRemove) {
+      window.localStorage.removeItem(k);
+    }
+  } catch {
+    // 忽略无痕模式或受限环境异常
+  }
+}
 
 export function hasFileSystemAccess(): boolean {
   return (
@@ -153,6 +181,7 @@ export function getStandaloneSourceInfo(): StandaloneSourceInfo | null {
 }
 
 async function ensureWasm(): Promise<ArchWasmModule> {
+  purgeLegacyStandaloneStorage();
   if (!wasmModulePromise) {
     wasmModulePromise = (async () => {
       const mod = (await import('../wasm-pkg/arch_wasm')) as unknown as ArchWasmModule;
@@ -164,74 +193,6 @@ async function ensureWasm(): Promise<ArchWasmModule> {
     });
   }
   return wasmModulePromise;
-}
-
-function openIdb(): Promise<IDBDatabase | null> {
-  if (typeof indexedDB === 'undefined') return Promise.resolve(null);
-  return new Promise((resolve) => {
-    try {
-      const req = indexedDB.open(IDB_NAME, 1);
-      req.onupgradeneeded = () => {
-        const db = req.result;
-        if (!db.objectStoreNames.contains(IDB_STORE)) {
-          db.createObjectStore(IDB_STORE);
-        }
-      };
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => resolve(null);
-    } catch {
-      resolve(null);
-    }
-  });
-}
-
-async function kvGet<T>(key: string): Promise<T | null> {
-  const db = await openIdb();
-  if (db) {
-    const idbResult = await new Promise<T | null>((resolve) => {
-      try {
-        const tx = db.transaction(IDB_STORE, 'readonly');
-        const req = tx.objectStore(IDB_STORE).get(key);
-        req.onsuccess = () => resolve((req.result as T | undefined) ?? null);
-        req.onerror = () => resolve(null);
-      } catch {
-        resolve(null);
-      }
-    });
-    if (idbResult !== null) return idbResult;
-  }
-  if (typeof window !== 'undefined') {
-    try {
-      const raw = window.localStorage.getItem(`${LS_PREFIX}${key}`);
-      if (raw) return JSON.parse(raw) as T;
-    } catch {
-      // Ignore storage errors
-    }
-  }
-  return null;
-}
-
-async function kvSet<T>(key: string, value: T): Promise<void> {
-  const db = await openIdb();
-  if (db) {
-    await new Promise<void>((resolve) => {
-      try {
-        const tx = db.transaction(IDB_STORE, 'readwrite');
-        tx.objectStore(IDB_STORE).put(value, key);
-        tx.oncomplete = () => resolve();
-        tx.onerror = () => resolve();
-      } catch {
-        resolve();
-      }
-    });
-  }
-  if (typeof window !== 'undefined') {
-    try {
-      window.localStorage.setItem(`${LS_PREFIX}${key}`, JSON.stringify(value));
-    } catch {
-      // Ignore quota / private browsing errors
-    }
-  }
 }
 
 function defaultStateForIr(ir: WorkspaceIr): WorkspaceState {
@@ -286,10 +247,55 @@ function normalizeStateForIr(ir: WorkspaceIr, raw: Partial<WorkspaceState> | nul
   };
 }
 
+function normalizeCommentTarget(raw: unknown): CommentTarget {
+  const t = (raw ?? {}) as Record<string, unknown>;
+  if (t.kind === 'table_row') {
+    return {
+      kind: 'table_row',
+      table: String(t.table ?? ''),
+      rowId: String(t.rowId ?? t.row_id ?? ''),
+    };
+  }
+  if (t.kind === 'doc_block') {
+    return {
+      kind: 'doc_block',
+      doc: String(t.doc ?? ''),
+      blockId: String(t.blockId ?? t.block_id ?? ''),
+    };
+  }
+  if (t.kind === 'edge') {
+    const idx = t.edgeIndex ?? t.edge_index;
+    return {
+      kind: 'edge',
+      diagram: String(t.diagram ?? ''),
+      from: String(t.from ?? ''),
+      to: String(t.to ?? ''),
+      edgeIndex: typeof idx === 'number' ? idx : 0,
+    };
+  }
+  if (t.kind === 'canvas') {
+    const nearby = t.nearbyNodes ?? t.nearby_nodes;
+    return {
+      kind: 'canvas',
+      diagram: String(t.diagram ?? ''),
+      group: typeof t.group === 'string' ? t.group : null,
+      x: typeof t.x === 'number' ? t.x : 0,
+      y: typeof t.y === 'number' ? t.y : 0,
+      nearbyNodes: Array.isArray(nearby) ? nearby.map(String) : [],
+    };
+  }
+  return raw as CommentTarget;
+}
+
 function normalizeComments(raw: Partial<CommentsStore> | null): CommentsStore {
   return {
     schemaVersion: raw?.schemaVersion ?? 1,
-    comments: Array.isArray(raw?.comments) ? raw.comments : [],
+    comments: Array.isArray(raw?.comments)
+      ? raw.comments.map((c) => ({
+          ...c,
+          target: normalizeCommentTarget(c.target),
+        }))
+      : [],
   };
 }
 
@@ -473,27 +479,6 @@ async function writeNestedFsaFile(
   await writable.close();
 }
 
-async function recordRecentWorkspace(path: string, title: string): Promise<RecentWorkspace[]> {
-  const current = (await kvGet<RecentWorkspace[]>(RECENT_KEY)) ?? [];
-  const next: RecentWorkspace[] = [
-    { path, title, lastOpenedAt: new Date().toISOString(), exists: true },
-    ...current.filter((r) => r.path !== path),
-  ].slice(0, 12);
-  await kvSet(RECENT_KEY, next);
-  return next;
-}
-
-async function loadRecentWorkspaces(): Promise<RecentWorkspace[]> {
-  const stored = (await kvGet<RecentWorkspace[]>(RECENT_KEY)) ?? [];
-  return stored.map((r) => ({
-    ...r,
-    exists:
-      r.path === SHOWCASE_WORKSPACE_PATH ||
-      sessionHandles.has(r.path) ||
-      sessionReadonlyFiles.has(r.path),
-  }));
-}
-
 function emitUpdate(): void {
   for (const fn of listeners) {
     try {
@@ -542,12 +527,8 @@ async function checkForFsaChanges(): Promise<boolean> {
     const ir = await compileFiles(handle.name, scanned.files);
     const stateRes = await readFsaSidecar<WorkspaceState>(handle, 'state.json');
     const commentsRes = await readFsaSidecar<CommentsStore>(handle, 'comments.json');
-    const fallbackState = stateRes.data
-      ? stateRes.data
-      : await kvGet<WorkspaceState>(`state:${activeSession.workspaceKey}`);
-    const fallbackComments = commentsRes.data
-      ? commentsRes.data
-      : await kvGet<CommentsStore>(`comments:${activeSession.workspaceKey}`);
+    const fallbackState = stateRes.data ?? activeSession.bundle.state;
+    const fallbackComments = commentsRes.data ?? activeSession.bundle.comments;
 
     const state = normalizeStateForIr(ir, fallbackState);
     const comments = normalizeComments(fallbackComments);
@@ -586,10 +567,8 @@ function stopPollingIfUnused(): void {
 
 async function openBuiltInShowcase(): Promise<WorkspaceBundle> {
   const ir = await compileFiles(SHOWCASE_WORKSPACE_NAME, SHOWCASE_FILES);
-  const storedState = await kvGet<WorkspaceState>(`state:${SHOWCASE_WORKSPACE_PATH}`);
-  const storedComments = await kvGet<CommentsStore>(`comments:${SHOWCASE_WORKSPACE_PATH}`);
-  const state = normalizeStateForIr(ir, storedState);
-  const comments = normalizeComments(storedComments);
+  const state = normalizeStateForIr(ir, null);
+  const comments = normalizeComments(null);
   const metrics = computeAllViewMetrics(ir, state.decisions);
   const bundle: WorkspaceBundle = { ir, state, comments, metrics };
 
@@ -604,7 +583,6 @@ async function openBuiltInShowcase(): Promise<WorkspaceBundle> {
     sidecarMtimes: { state: 0, comments: 0 },
     bundle,
   };
-  await recordRecentWorkspace(SHOWCASE_WORKSPACE_PATH, ir.meta.title);
   return bundle;
 }
 
@@ -620,19 +598,12 @@ async function openFsaHandle(
   const workspaceKey = `local://${handle.name}`;
   const stateRes = await readFsaSidecar<WorkspaceState>(handle, 'state.json');
   const commentsRes = await readFsaSidecar<CommentsStore>(handle, 'comments.json');
-  const fallbackState = stateRes.data
-    ? stateRes.data
-    : await kvGet<WorkspaceState>(`state:${workspaceKey}`);
-  const fallbackComments = commentsRes.data
-    ? commentsRes.data
-    : await kvGet<CommentsStore>(`comments:${workspaceKey}`);
 
-  const state = normalizeStateForIr(ir, fallbackState);
-  const comments = normalizeComments(fallbackComments);
+  const state = normalizeStateForIr(ir, stateRes.data);
+  const comments = normalizeComments(commentsRes.data);
   const metrics = computeAllViewMetrics(ir, state.decisions);
   const bundle: WorkspaceBundle = { ir, state, comments, metrics };
 
-  sessionHandles.set(workspaceKey, handle);
   activeSession = {
     mode: writableHint ? 'fsa-rw' : 'fsa-ro',
     workspaceKey,
@@ -644,8 +615,15 @@ async function openFsaHandle(
     sidecarMtimes: { state: stateRes.mtime, comments: commentsRes.mtime },
     bundle,
   };
-  await recordRecentWorkspace(workspaceKey, ir.meta.title);
   return bundle;
+}
+
+function parseOptionalJson<T>(text: string): T | null {
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    return null;
+  }
 }
 
 function normalizeRelativeFilePath(rawPath: string): { relPath: string; depth: number; ignored: boolean } {
@@ -668,14 +646,27 @@ export async function openLocalFileList(
   const arr = Array.from(fileList);
   let folderName = folderNameHint?.trim() || '';
   const files: [string, string][] = [];
+  let diskState: Partial<WorkspaceState> | null = null;
+  let diskComments: Partial<CommentsStore> | null = null;
 
   for (const file of arr) {
-    if (!file.name.endsWith('.arch')) continue;
     const rawRel =
       (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name;
     if (!folderName && rawRel.includes('/')) {
       folderName = rawRel.split('/')[0] || '';
     }
+    const parts = rawRel.replace(/\\/g, '/').split('/').filter(Boolean);
+    const inner = parts.length > 1 ? parts.slice(1) : parts;
+    // 显式读取工作区根目录下 .arch/ sidecar（comments.json / state.json），不被隐藏目录过滤规则丢弃
+    if (inner.length === 2 && inner[0] === '.arch') {
+      if (inner[1] === 'comments.json') {
+        diskComments = parseOptionalJson<Partial<CommentsStore>>(await file.text());
+      } else if (inner[1] === 'state.json') {
+        diskState = parseOptionalJson<Partial<WorkspaceState>>(await file.text());
+      }
+      continue;
+    }
+    if (!file.name.endsWith('.arch')) continue;
     const { relPath, depth, ignored } = normalizeRelativeFilePath(rawRel);
     if (ignored || depth > MAX_SCAN_DEPTH || !relPath) continue;
     const text = await file.text();
@@ -690,14 +681,11 @@ export async function openLocalFileList(
   files.sort((a, b) => a[0].localeCompare(b[0]));
   const ir = await compileFiles(wsName, files);
   const workspaceKey = `local-ro://${wsName}`;
-  const storedState = await kvGet<WorkspaceState>(`state:${workspaceKey}`);
-  const storedComments = await kvGet<CommentsStore>(`comments:${workspaceKey}`);
-  const state = normalizeStateForIr(ir, storedState);
-  const comments = normalizeComments(storedComments);
+  const state = normalizeStateForIr(ir, diskState);
+  const comments = normalizeComments(diskComments);
   const metrics = computeAllViewMetrics(ir, state.decisions);
   const bundle: WorkspaceBundle = { ir, state, comments, metrics };
 
-  sessionReadonlyFiles.set(workspaceKey, { name: wsName, files });
   activeSession = {
     mode: 'files-ro',
     workspaceKey,
@@ -709,7 +697,6 @@ export async function openLocalFileList(
     sidecarMtimes: { state: 0, comments: 0 },
     bundle,
   };
-  await recordRecentWorkspace(workspaceKey, ir.meta.title);
   return bundle;
 }
 
@@ -725,82 +712,208 @@ async function readAllDirectoryEntries(reader: WebkitDirectoryReader): Promise<W
   return results;
 }
 
+interface CollectedEntryBundle {
+  files: [string, string][];
+  diskState: Partial<WorkspaceState> | null;
+  diskComments: Partial<CommentsStore> | null;
+}
+
 async function collectEntryFiles(
   entry: WebkitEntry,
   prefix: string,
   depth: number,
-  out: [string, string][]
+  out: CollectedEntryBundle,
+  inSidecarDir = false
 ): Promise<void> {
   if (entry.isFile) {
+    if (inSidecarDir) {
+      if (entry.name !== 'comments.json' && entry.name !== 'state.json') return;
+      const file = await new Promise<File>((resolve, reject) => {
+        (entry as WebkitFileEntry).file(resolve, reject);
+      });
+      const text = await file.text();
+      if (entry.name === 'comments.json') {
+        out.diskComments = parseOptionalJson<Partial<CommentsStore>>(text);
+      } else {
+        out.diskState = parseOptionalJson<Partial<WorkspaceState>>(text);
+      }
+      return;
+    }
     if (!entry.name.endsWith('.arch')) return;
     const file = await new Promise<File>((resolve, reject) => {
       (entry as WebkitFileEntry).file(resolve, reject);
     });
     const relPath = prefix ? `${prefix}/${entry.name}` : entry.name;
-    out.push([relPath, await file.text()]);
+    out.files.push([relPath, await file.text()]);
     return;
   }
   if (entry.isDirectory) {
+    if (inSidecarDir) return;
+    // 仅允许进入顶层 .arch 目录读取 comments.json 与 state.json
+    if (depth === 1 && entry.name === '.arch') {
+      const reader = (entry as WebkitDirectoryEntry).createReader();
+      const children = await readAllDirectoryEntries(reader);
+      for (const child of children) {
+        await collectEntryFiles(child, prefix, depth + 1, out, true);
+      }
+      return;
+    }
     if (depth > MAX_SCAN_DEPTH) return;
     if (depth > 0 && (IGNORED_DIRS.has(entry.name) || entry.name.startsWith('.'))) return;
     const reader = (entry as WebkitDirectoryEntry).createReader();
     const children = await readAllDirectoryEntries(reader);
     const nextPrefix = depth === 0 ? '' : prefix ? `${prefix}/${entry.name}` : entry.name;
     for (const child of children) {
-      await collectEntryFiles(child, nextPrefix, depth + 1, out);
+      await collectEntryFiles(child, nextPrefix, depth + 1, out, false);
     }
   }
 }
 
-export async function openLocalDataTransfer(dt: DataTransfer): Promise<WorkspaceBundle> {
-  const items = Array.from(dt.items ?? []);
-  const entries = items
-    .map((item) => {
-      const fn = (item as { webkitGetAsEntry?: () => unknown }).webkitGetAsEntry;
-      return typeof fn === 'function' ? (fn.call(item) as WebkitEntry | null) : null;
-    })
-    .filter((e): e is WebkitEntry => e !== null);
+export interface CapturedDataTransfer {
+  handlePromises: Promise<unknown>[];
+  entries: unknown[];
+  fallbackFiles: File[];
+}
+
+export interface DataTransferOpenResult {
+  kind: 'workspace' | 'comments';
+  bundle: WorkspaceBundle;
+}
+
+export async function openCapturedDataTransfer(
+  captured: CapturedDataTransfer
+): Promise<DataTransferOpenResult> {
+  const { handlePromises, fallbackFiles } = captured;
+  const entries = captured.entries as WebkitEntry[];
+
+  // Chromium 拖放目录支持升级为原生 FileSystemDirectoryHandle，实现零弹窗且可实时写回 .arch/
+  if (handlePromises.length > 0) {
+    const resolved = (await Promise.all(handlePromises)) as (
+      | FsaFileHandle
+      | FsaDirectoryHandle
+      | null
+    )[];
+    const dirHandle = resolved.find((h): h is FsaDirectoryHandle =>
+      Boolean(h && h.kind === 'directory')
+    );
+    if (dirHandle) {
+      let writable = false;
+      if (typeof dirHandle.queryPermission === 'function') {
+        const current = await dirHandle.queryPermission({ mode: 'readwrite' }).catch(() => 'denied');
+        if (current === 'granted') {
+          writable = true;
+        } else if (typeof dirHandle.requestPermission === 'function') {
+          const granted = await dirHandle
+            .requestPermission({ mode: 'readwrite' })
+            .catch(() => 'denied');
+          writable = granted === 'granted';
+        }
+      }
+      return { kind: 'workspace', bundle: await openFsaHandle(dirHandle, writable) };
+    }
+    // 允许将单个 comments.json 直接拖入已打开的工作区原地载入评论
+    const fileHandles = resolved.filter((h): h is FsaFileHandle => Boolean(h && h.kind === 'file'));
+    if (
+      activeSession &&
+      fileHandles.length === 1 &&
+      fileHandles[0].name.toLowerCase().endsWith('.json')
+    ) {
+      const file = await fileHandles[0].getFile();
+      return { kind: 'comments', bundle: await importCommentsJson(await file.text()) };
+    }
+  }
 
   if (entries.length > 0) {
-    const files: [string, string][] = [];
+    // 非 Chromium 浏览器同样支持拖入单个 comments.json 原地载入评论
+    if (
+      activeSession &&
+      entries.length === 1 &&
+      entries[0].isFile &&
+      entries[0].name.toLowerCase().endsWith('.json')
+    ) {
+      const file = await new Promise<File>((resolve, reject) => {
+        (entries[0] as WebkitFileEntry).file(resolve, reject);
+      });
+      return { kind: 'comments', bundle: await importCommentsJson(await file.text()) };
+    }
+    const collected: CollectedEntryBundle = {
+      files: [],
+      diskState: null,
+      diskComments: null,
+    };
     let folderName = '';
     for (const entry of entries) {
       if (entry.isDirectory && !folderName) {
         folderName = entry.name;
       }
-      await collectEntryFiles(entry, '', 0, files);
+      await collectEntryFiles(entry, '', 0, collected);
     }
-    if (files.length === 0) {
+    if (collected.files.length === 0) {
       throw new Error(translate('standalone.noArchFilesFound'));
     }
     const wsName = folderName || 'dropped-workspace';
-    files.sort((a, b) => a[0].localeCompare(b[0]));
-    const ir = await compileFiles(wsName, files);
+    collected.files.sort((a, b) => a[0].localeCompare(b[0]));
+    const ir = await compileFiles(wsName, collected.files);
     const workspaceKey = `local-ro://${wsName}`;
-    const storedState = await kvGet<WorkspaceState>(`state:${workspaceKey}`);
-    const storedComments = await kvGet<CommentsStore>(`comments:${workspaceKey}`);
-    const state = normalizeStateForIr(ir, storedState);
-    const comments = normalizeComments(storedComments);
+    const state = normalizeStateForIr(ir, collected.diskState);
+    const comments = normalizeComments(collected.diskComments);
     const metrics = computeAllViewMetrics(ir, state.decisions);
     const bundle: WorkspaceBundle = { ir, state, comments, metrics };
 
-    sessionReadonlyFiles.set(workspaceKey, { name: wsName, files });
     activeSession = {
       mode: 'files-ro',
       workspaceKey,
       name: wsName,
       writable: false,
       handle: null,
-      files,
+      files: collected.files,
       mtimes: new Map(),
       sidecarMtimes: { state: 0, comments: 0 },
       bundle,
     };
-    await recordRecentWorkspace(workspaceKey, ir.meta.title);
-    return bundle;
+    return { kind: 'workspace', bundle };
   }
 
-  return openLocalFileList(dt.files);
+  if (
+    activeSession &&
+    fallbackFiles.length === 1 &&
+    fallbackFiles[0].name.toLowerCase().endsWith('.json')
+  ) {
+    return { kind: 'comments', bundle: await importCommentsJson(await fallbackFiles[0].text()) };
+  }
+
+  return { kind: 'workspace', bundle: await openLocalFileList(fallbackFiles) };
+}
+
+export async function openLocalDataTransfer(dt: DataTransfer): Promise<DataTransferOpenResult> {
+  const items = Array.from(dt.items ?? []);
+  const handlePromises = items
+    .map((item) => {
+      const fn = (item as DataTransferItemWithFsaHandle).getAsFileSystemHandle;
+      return typeof fn === 'function' ? fn.call(item).catch(() => null) : null;
+    })
+    .filter((p): p is Promise<FsaFileHandle | FsaDirectoryHandle | null> => p !== null);
+  const entries = items
+    .map((item) => {
+      const fn = (item as { webkitGetAsEntry?: () => unknown }).webkitGetAsEntry;
+      return typeof fn === 'function' ? fn.call(item) : null;
+    })
+    .filter((e): e is unknown => e !== null);
+  const fallbackFiles = Array.from(dt.files ?? []);
+  return openCapturedDataTransfer({ handlePromises, entries, fallbackFiles });
+}
+
+export async function importCommentsJson(rawText: string): Promise<WorkspaceBundle> {
+  const parsed = parseOptionalJson<Partial<CommentsStore>>(rawText);
+  if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.comments)) {
+    throw new Error(translate('toast.commentsJsonInvalid'));
+  }
+  const session = await ensureActiveSession();
+  const nextComments = normalizeComments(parsed);
+  await persistActiveComments(nextComments);
+  session.bundle = { ...session.bundle, comments: nextComments };
+  emitUpdate();
+  return session.bundle;
 }
 
 export async function initLocalFolder(
@@ -845,12 +958,8 @@ export async function refreshLocalWorkspace(): Promise<boolean> {
   const ir = await compileFiles(handle.name, scanned.files);
   const stateRes = await readFsaSidecar<WorkspaceState>(handle, 'state.json');
   const commentsRes = await readFsaSidecar<CommentsStore>(handle, 'comments.json');
-  const fallbackState = stateRes.data
-    ? stateRes.data
-    : await kvGet<WorkspaceState>(`state:${activeSession.workspaceKey}`);
-  const fallbackComments = commentsRes.data
-    ? commentsRes.data
-    : await kvGet<CommentsStore>(`comments:${activeSession.workspaceKey}`);
+  const fallbackState = stateRes.data ?? activeSession.bundle.state;
+  const fallbackComments = commentsRes.data ?? activeSession.bundle.comments;
   const state = normalizeStateForIr(ir, fallbackState);
   const comments = normalizeComments(fallbackComments);
   const metrics = computeAllViewMetrics(ir, state.decisions);
@@ -884,7 +993,6 @@ async function ensureActiveSession(): Promise<ActiveWorkspaceSession> {
 
 async function persistActiveState(state: WorkspaceState): Promise<void> {
   const session = await ensureActiveSession();
-  await kvSet(`state:${session.workspaceKey}`, state);
   if (session.handle && session.writable) {
     const res = await writeFsaSidecar(session.handle, 'state.json', state);
     if (res.ok) {
@@ -898,7 +1006,6 @@ async function persistActiveState(state: WorkspaceState): Promise<void> {
 
 async function persistActiveComments(comments: CommentsStore): Promise<void> {
   const session = await ensureActiveSession();
-  await kvSet(`comments:${session.workspaceKey}`, comments);
   if (session.handle && session.writable) {
     const res = await writeFsaSidecar(session.handle, 'comments.json', comments);
     if (res.ok) {
@@ -924,10 +1031,9 @@ export const standaloneApi = {
     capabilities?: ServerCapabilities;
   }> {
     const session = await ensureActiveSession();
-    const recent = await loadRecentWorkspaces();
     return {
       active: session.workspaceKey,
-      recent,
+      recent: [],
       capabilities: {
         nativePicker: hasFileSystemAccess(),
         platform: 'browser',
@@ -968,41 +1074,11 @@ export const standaloneApi = {
     if (path === SHOWCASE_WORKSPACE_PATH) {
       return openBuiltInShowcase();
     }
-    const handle = sessionHandles.get(path);
-    if (handle) {
-      return openFsaHandle(handle, true);
-    }
-    const ro = sessionReadonlyFiles.get(path);
-    if (ro) {
-      const ir = await compileFiles(ro.name, ro.files);
-      const storedState = await kvGet<WorkspaceState>(`state:${path}`);
-      const storedComments = await kvGet<CommentsStore>(`comments:${path}`);
-      const state = normalizeStateForIr(ir, storedState);
-      const comments = normalizeComments(storedComments);
-      const metrics = computeAllViewMetrics(ir, state.decisions);
-      const bundle: WorkspaceBundle = { ir, state, comments, metrics };
-      activeSession = {
-        mode: 'files-ro',
-        workspaceKey: path,
-        name: ro.name,
-        writable: false,
-        handle: null,
-        files: ro.files,
-        mtimes: new Map(),
-        sidecarMtimes: { state: 0, comments: 0 },
-        bundle,
-      };
-      await recordRecentWorkspace(path, ir.meta.title);
-      return bundle;
-    }
     throw new Error(translate('hub.pathNotFound'));
   },
 
-  async removeRecentWorkspace(path: string): Promise<{ ok: boolean; recent: RecentWorkspace[] }> {
-    const current = (await kvGet<RecentWorkspace[]>(RECENT_KEY)) ?? [];
-    const next = current.filter((r) => r.path !== path);
-    await kvSet(RECENT_KEY, next);
-    return { ok: true, recent: await loadRecentWorkspaces() };
+  async removeRecentWorkspace(_path: string): Promise<{ ok: boolean; recent: RecentWorkspace[] }> {
+    return { ok: true, recent: [] };
   },
 
   async pickWorkspace(): Promise<
