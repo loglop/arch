@@ -60,6 +60,8 @@ import {
 } from '../lib/backlinks';
 import { computeGraphLayout } from '../lib/layoutEngine';
 import { useI18n } from '../lib/i18n';
+import { useTheme } from '../lib/theme';
+import { MediaRefPreview } from './InlineMedia';
 import { ArchEdge } from './ArchEdge';
 import { GraphCanvasOverlay, InlineDecisionControl } from './CanvasDecisionControls';
 import { RefLinkChip } from './RefLinkChip';
@@ -291,6 +293,13 @@ const ArchNodeCard = React.memo(function ArchNodeCard({ data }: NodeProps) {
 
       {node.sub && (
         <p className="mt-1 text-[11.5px] leading-relaxed text-slate-600 break-words">{node.sub}</p>
+      )}
+
+      {(node.media || node.audio) && (
+        <div className="nodrag nopan mt-1.5 flex flex-wrap items-center gap-1.5">
+          {node.media && <MediaRefPreview media={node.media} compact />}
+          {node.audio && <MediaRefPreview media={node.audio} compact />}
+        </div>
       )}
 
       {node.meta.length > 0 && (
@@ -591,6 +600,8 @@ function GraphCanvasInner(props: GraphCanvasProps) {
   } = props;
 
   const { t } = useI18n();
+  const { resolvedTheme } = useTheme();
+  const isDark = resolvedTheme === 'dark';
   const { fitView, setCenter } = useReactFlow();
   const [nodes, setNodes] = useState<Node[]>([]);
   const [baseEdges, setBaseEdges] = useState<Edge[]>([]);
@@ -1070,19 +1081,30 @@ function GraphCanvasInner(props: GraphCanvasProps) {
           maxZoom={2}
           proOptions={{ hideAttribution: true }}
         >
-          <Background variant={BackgroundVariant.Dots} gap={20} size={1} color="#D5DBE5" />
+          <Background
+            variant={BackgroundVariant.Dots}
+            gap={20}
+            size={1}
+            color={isDark ? '#334155' : '#D5DBE5'}
+          />
           <Controls showInteractive={false} />
           <MiniMap
             pannable
             zoomable
             nodeColor={(n) =>
               n.type === 'archChoice'
-                ? '#DBEAFE'
+                ? isDark
+                  ? '#1E3A5F'
+                  : '#DBEAFE'
                 : n.type === 'archGroup'
-                  ? '#E2E8F0'
-                  : '#94A3B8'
+                  ? isDark
+                    ? '#1E293B'
+                    : '#E2E8F0'
+                  : isDark
+                    ? '#475569'
+                    : '#94A3B8'
             }
-            maskColor="rgba(241, 245, 249, 0.72)"
+            maskColor={isDark ? 'rgba(11, 17, 32, 0.72)' : 'rgba(241, 245, 249, 0.72)'}
             style={{ width: 120, height: 84 }}
             className="!hidden sm:!block !border !border-slate-200 !rounded-lg !shadow-xs"
           />

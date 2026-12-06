@@ -70,22 +70,30 @@ fn export_showcase_plan_b_zip_matches_outline_and_roundtrips() {
         &format!("{DIR_GRAPHS}/checkout_flow.md"),
         &format!("{DIR_GRAPHS}/batch_dag.md"),
         &format!("{DIR_MODELS}/daily_schedule.md"),
+        &format!("{DIR_MODELS}/release_roadmap.md"),
         &format!("{DIR_MODELS}/er_model.md"),
         &format!("{DIR_MODELS}/checkout_seq.md"),
         &format!("{DIR_DOCS}/task_catalog.md"),
+        &format!("{DIR_DOCS}/delivery_board.md"),
         &format!("{DIR_DOCS}/arch_notes.md"),
+        &format!("{DIR_DOCS}/delivery_summary.md"),
         &format!("{DIR_ASSETS}/checkout_flow.svg"),
         &format!("{DIR_ASSETS}/batch_dag.svg"),
         &format!("{DIR_ASSETS}/daily_schedule.svg"),
+        &format!("{DIR_ASSETS}/release_roadmap.svg"),
         &format!("{DIR_ASSETS}/er_model.svg"),
         &format!("{DIR_ASSETS}/checkout_seq.svg"),
         &format!("{DIR_ASSETS}/arch_notes__preset_effort.svg"),
         &format!("{DIR_ASSETS}/arch_notes__decision_effort.svg"),
+        &format!("{DIR_ASSETS}/delivery_summary__scope_status.svg"),
+        &format!("{DIR_ASSETS}/delivery_summary__board_status.svg"),
+        &format!("{DIR_ASSETS}/delivery_summary__overall_parity.svg"),
+        &format!("{DIR_ASSETS}/media/media/service-icons.svg"),
     ];
     for p in expected {
         assert!(paths.contains(p), "missing exported file: {p}");
     }
-    assert_eq!(bundle.stats.svg_count, 7);
+    assert_eq!(bundle.stats.svg_count, 11);
     assert!(bundle.stats.fallback_diagrams.is_empty());
 
     // Verify README includes both open and resolved comments
@@ -198,7 +206,7 @@ fn export_plan_a_fallback_omits_assets_and_keeps_pure_gfm() {
     };
     let bundle = build_export_bundle(&loaded.ir, &loaded.state.decisions, &loaded.comments, &opts);
     assert_eq!(bundle.stats.svg_count, 0);
-    assert_eq!(bundle.stats.fallback_diagrams.len(), 5);
+    assert_eq!(bundle.stats.fallback_diagrams.len(), 6);
     assert!(bundle
         .files
         .iter()

@@ -158,20 +158,55 @@ export function badgeStyle(name: string, ir: WorkspaceIr): { bg: string; text: s
   switch (color) {
     case 'red':
     case 'crimson':
-      return { bg: '#FEF2F2', text: '#B91C1C', border: '#FECACA', dot: '#DC2626' };
+      return {
+        bg: 'var(--arch-badge-red-bg)',
+        text: 'var(--arch-badge-red-text)',
+        border: 'var(--arch-badge-red-border)',
+        dot: '#EF4444',
+      };
     case 'amber':
     case 'yellow':
-      return { bg: '#FFFBEB', text: '#B45309', border: '#FDE68A', dot: '#D97706' };
+      return {
+        bg: 'var(--arch-badge-amber-bg)',
+        text: 'var(--arch-badge-amber-text)',
+        border: 'var(--arch-badge-amber-border)',
+        dot: '#F59E0B',
+      };
     case 'green':
-      return { bg: '#ECFDF5', text: '#047857', border: '#A7F3D0', dot: '#059669' };
+      return {
+        bg: 'var(--arch-badge-green-bg)',
+        text: 'var(--arch-badge-green-text)',
+        border: 'var(--arch-badge-green-border)',
+        dot: '#10B981',
+      };
     case 'blue':
-      return { bg: '#EFF6FF', text: '#1D4ED8', border: '#BFDBFE', dot: '#2563EB' };
+      return {
+        bg: 'var(--arch-badge-blue-bg)',
+        text: 'var(--arch-badge-blue-text)',
+        border: 'var(--arch-badge-blue-border)',
+        dot: '#3B82F6',
+      };
     case 'purple':
-      return { bg: '#F5F3FF', text: '#6D28D9', border: '#DDD6FE', dot: '#7C3AED' };
+      return {
+        bg: 'var(--arch-badge-purple-bg)',
+        text: 'var(--arch-badge-purple-text)',
+        border: 'var(--arch-badge-purple-border)',
+        dot: '#8B5CF6',
+      };
     case 'cyan':
-      return { bg: '#ECFEFF', text: '#0E7490', border: '#A5F3FC', dot: '#0891B2' };
+      return {
+        bg: 'var(--arch-badge-cyan-bg)',
+        text: 'var(--arch-badge-cyan-text)',
+        border: 'var(--arch-badge-cyan-border)',
+        dot: '#06B6D4',
+      };
     default:
-      return { bg: '#F1F5F9', text: '#475569', border: '#CBD5E1', dot: '#64748B' };
+      return {
+        bg: 'var(--arch-badge-slate-bg)',
+        text: 'var(--arch-badge-slate-text)',
+        border: 'var(--arch-badge-slate-border)',
+        dot: '#64748B',
+      };
   }
 }
 

@@ -1,16 +1,20 @@
 import React from 'react';
+import { Dialog } from '@base-ui/react/dialog';
 import { Select } from '@base-ui/react/select';
 import { Tooltip } from '@base-ui/react/tooltip';
 import {
   CaretDown,
   ChatCircleDots,
   Check,
+  CircleNotch,
   Crosshair,
   Funnel,
   Info,
   Key,
   Lightbulb,
   MagnifyingGlass,
+  Plus,
+  Tag,
   Warning,
   WarningCircle,
   X,
@@ -22,6 +26,7 @@ import type {
   DocBlockIr,
   DocIr,
   ErIr,
+  IssueEntry,
   PresetDef,
   RefTarget,
   SequenceIr,
@@ -34,6 +39,7 @@ import { badgeStyle, collectExprDecisions, evalCondition } from '../lib/eval';
 import { useI18n } from '../lib/i18n';
 import { ContextualBranchBar } from './CanvasDecisionControls';
 import { DocChartBlock } from './DocChartBlock';
+import { MediaRefPreview, hasInlineMedia, splitTextWithMedia } from './InlineMedia';
 import { RefLinkChip } from './RefLinkChip';
 
 function parseMinutes(hhmm: string): number {
@@ -97,11 +103,21 @@ export function TimelineView({
   }
   const usedDecisions = ir.decisions.filter((d) => usedIds.has(d.id));
 
+  const isStages = timeline.axisKind === 'stages' && (timeline.stages?.length ?? 0) > 0;
+  const stages = timeline.stages ?? [];
+  const stageCount = Math.max(1, stages.length);
+  const stageIndexOf = (val: string) => {
+    const idx = stages.indexOf(val);
+    return idx >= 0 ? idx : 0;
+  };
+
   const startMin = parseMinutes(timeline.axisStart);
   const endMin = Math.max(startMin + 60, parseMinutes(timeline.axisEnd));
   const span = endMin - startMin;
   const ticks: number[] = [];
-  for (let t = startMin; t <= endMin; t += 120) ticks.push(t);
+  if (!isStages) {
+    for (let t = startMin; t <= endMin; t += 120) ticks.push(t);
+  }
 
   const hasTentativeOrRisk = timeline.lanes.some((l) =>
     l.bars.some((b) => Boolean(b.tentative) || Boolean(b.risk))
@@ -131,9 +147,9 @@ export function TimelineView({
             <span
               className="inline-block h-3 w-5 rounded border border-dashed border-purple-400"
               style={{
-                backgroundColor: '#F5F3FF',
+                backgroundColor: 'var(--arch-badge-purple-bg)',
                 backgroundImage:
-                  'repeating-linear-gradient(-45deg, transparent, transparent 3px, rgba(109, 40, 217, 0.14) 3px, rgba(109, 40, 217, 0.14) 6px)',
+                  'repeating-linear-gradient(-45deg, transparent, transparent 3px, rgba(139, 92, 246, 0.18) 3px, rgba(139, 92, 246, 0.18) 6px)',
               }}
               aria-hidden="true"
             />
@@ -152,19 +168,32 @@ export function TimelineView({
             {t('timeline.laneHeader')}
           </div>
           <div className="relative flex-1 h-9">
-            {ticks.map((t) => {
-              const pct = ((t - startMin) / span) * 100;
-              const hh = String(Math.floor(t / 60)).padStart(2, '0');
-              return (
-                <span
-                  key={t}
-                  className="absolute top-2 -translate-x-1/2 text-[11px] font-medium text-slate-500 tabular-nums"
-                  style={{ left: `${pct}%` }}
-                >
-                  {hh}:00
-                </span>
-              );
-            })}
+            {isStages
+              ? stages.map((stLabel, idx) => {
+                  const centerPct = ((idx + 0.5) / stageCount) * 100;
+                  return (
+                    <span
+                      key={`${stLabel}-${idx}`}
+                      className="absolute top-2 -translate-x-1/2 text-[11px] font-semibold text-slate-600"
+                      style={{ left: `${centerPct}%` }}
+                    >
+                      {stLabel}
+                    </span>
+                  );
+                })
+              : ticks.map((t) => {
+                  const pct = ((t - startMin) / span) * 100;
+                  const hh = String(Math.floor(t / 60)).padStart(2, '0');
+                  return (
+                    <span
+                      key={t}
+                      className="absolute top-2 -translate-x-1/2 text-[11px] font-medium text-slate-500 tabular-nums"
+                      style={{ left: `${pct}%` }}
+                    >
+                      {hh}:00
+                    </span>
+                  );
+                })}
           </div>
         </div>
 
@@ -175,7 +204,9 @@ export function TimelineView({
               .map((ms) => ({
                 ms,
                 active: evalCondition(ms.when, decisions),
-                pct: ((parseMinutes(ms.at) - startMin) / span) * 100,
+                pct: isStages
+                  ? ((stageIndexOf(ms.at) + 0.5) / stageCount) * 100
+                  : ((parseMinutes(ms.at) - startMin) / span) * 100,
               }))
               .filter((m) => m.active || renderMode === 'ghost')
               .sort((a, b) => a.pct - b.pct);
@@ -291,22 +322,34 @@ export function TimelineView({
                   {lane.title}
                 </div>
                 <div className="relative flex-1 py-2.5">
-                  {ticks.map((t) => (
-                    <div
-                      key={t}
-                      className="pointer-events-none absolute top-0 bottom-0 border-l border-slate-200/60"
-                      style={{ left: `${((t - startMin) / span) * 100}%` }}
-                    />
-                  ))}
+                  {isStages
+                    ? stages.map((stLabel, idx) => (
+                        <div
+                          key={`${stLabel}-${idx}`}
+                          className="pointer-events-none absolute top-0 bottom-0 border-l border-slate-200/60"
+                          style={{ left: `${(idx / stageCount) * 100}%` }}
+                        />
+                      ))
+                    : ticks.map((t) => (
+                        <div
+                          key={t}
+                          className="pointer-events-none absolute top-0 bottom-0 border-l border-slate-200/60"
+                          style={{ left: `${((t - startMin) / span) * 100}%` }}
+                        />
+                      ))}
                   <div className="space-y-1.5 px-1">
                     {visibleBars.map((bar) => {
                       const active = evalCondition(bar.when, decisions);
-                      const isPoint = bar.start === bar.end;
-                      const leftPct = Math.max(0, ((parseMinutes(bar.start) - startMin) / span) * 100);
-                      const widthPct = Math.max(
-                        3.5,
-                        ((parseMinutes(bar.end) - parseMinutes(bar.start)) / span) * 100
-                      );
+                      const isPoint = !isStages && bar.start === bar.end;
+                      const leftPct = isStages
+                        ? (stageIndexOf(bar.start) / stageCount) * 100
+                        : Math.max(0, ((parseMinutes(bar.start) - startMin) / span) * 100);
+                      const widthPct = isStages
+                        ? ((Math.max(stageIndexOf(bar.end), stageIndexOf(bar.start)) - stageIndexOf(bar.start) + 1) / stageCount) * 100
+                        : Math.max(
+                            3.5,
+                            ((parseMinutes(bar.end) - parseMinutes(bar.start)) / span) * 100
+                          );
                       const st = badgeStyle(bar.badges[0] ?? '主链', ir);
                       const isSelected =
                         selectedTarget?.kind === 'node' &&
@@ -868,7 +911,7 @@ export function SequenceView({
                 const toX = centerX(ti);
                 const isSelf = fi === ti;
                 const isDashed = step.arrow === 'async';
-                const strokeColor = active ? '#1E293B' : '#94A3B8';
+                const strokeColor = active ? 'var(--arch-ink-secondary)' : 'var(--arch-ink-subtle)';
 
                 const stepCommentCount = seqComments.get(step.id) ?? 0;
 
@@ -906,7 +949,7 @@ export function SequenceView({
                           points={`${fromX},42 ${fromX + 9},37 ${fromX + 9},47`}
                           fill={strokeColor}
                         />
-                        <circle cx={fromX} cy={10} r={3.5} fill="#1D4ED8" />
+                        <circle cx={fromX} cy={10} r={3.5} fill="var(--arch-accent)" />
                       </svg>
                       <div
                         className="absolute top-1.5 inline-flex max-w-[280px] items-center gap-1.5 rounded-md bg-white/95 px-2 py-1 text-[12px] leading-snug text-slate-800"
@@ -996,7 +1039,7 @@ export function SequenceView({
                       aria-hidden="true"
                     >
                       {/* Sender origin dot */}
-                      <circle cx={fromX} cy={9} r={3.5} fill="#1D4ED8" />
+                      <circle cx={fromX} cy={9} r={3.5} fill="var(--arch-accent)" />
                       {/* Receiver activation pill */}
                       <rect
                         x={toX - 4}
@@ -1004,8 +1047,8 @@ export function SequenceView({
                         width={8}
                         height={16}
                         rx={2}
-                        fill="#EFF6FF"
-                        stroke="#93C5FD"
+                        fill="var(--arch-accent-soft)"
+                        stroke="var(--arch-accent)"
                         strokeWidth={1.2}
                       />
                       {/* Shaft */}
@@ -1081,6 +1124,7 @@ export function TableView({
   onInspectTarget,
   onChangeDecision,
   onToggleRenderMode,
+  onCreateIssue,
 }: {
   table: TableIr;
   ir: WorkspaceIr;
@@ -1097,15 +1141,36 @@ export function TableView({
   onInspectTarget: (t: CommentTarget) => void;
   onChangeDecision: (id: string, value: DecisionValue) => void;
   onToggleRenderMode: (mode: 'ghost' | 'clean') => void;
+  onCreateIssue?: (payload: {
+    boardId: string;
+    title: string;
+    column: string;
+    priority: string;
+    tags: string[];
+    description: string;
+    reproSteps: string | null;
+    target: RefTarget | null;
+  }) => Promise<void>;
 }) {
   const { t } = useI18n();
   const [query, setQuery] = React.useState('');
   const [category, setCategory] = React.useState<string>('__ALL__');
+  const [badgeFilter, setBadgeFilter] = React.useState<string>('__ALL__');
+  const [issueDraft, setIssueDraft] = React.useState<{
+    rowId: string;
+    boardId: string;
+    column: string;
+    priority: string;
+    title: string;
+    description: string;
+  } | null>(null);
+  const [submittingIssue, setSubmittingIssue] = React.useState(false);
   const tbodyRef = React.useRef<HTMLTableSectionElement>(null);
 
   React.useEffect(() => {
     setQuery('');
     setCategory('__ALL__');
+    setBadgeFilter('__ALL__');
   }, [table.id]);
 
   React.useEffect(() => {
@@ -1122,6 +1187,7 @@ export function TableView({
     if (!scrollToRow()) {
       setQuery('');
       setCategory('__ALL__');
+      setBadgeFilter('__ALL__');
       onClearRefFilter();
       requestAnimationFrame(() => scrollToRow());
     }
@@ -1177,10 +1243,42 @@ export function TableView({
     return Array.from(map.entries());
   }, [table.rows, decisions, renderMode, activeRefFilter]);
 
+  const badgeCounts = React.useMemo(() => {
+    const map = new Map<string, number>();
+    for (const r of table.rows) {
+      if (
+        activeRefFilter &&
+        !r.refs.some(
+          (rf) => rf.diagram === activeRefFilter.diagram && rf.element === activeRefFilter.nodeId
+        )
+      ) {
+        continue;
+      }
+      const active = evalCondition(r.when, decisions);
+      if (!active && renderMode === 'clean') continue;
+      const seen = new Set<string>();
+      for (const cell of r.cells) {
+        for (const m of cell.matchAll(/\[([^\]]+)\]/g)) {
+          const b = m[1].trim();
+          if (b && ir.meta.badges[b] && !seen.has(b)) {
+            seen.add(b);
+            map.set(b, (map.get(b) ?? 0) + 1);
+          }
+        }
+      }
+    }
+    return Array.from(map.entries());
+  }, [table.rows, decisions, renderMode, activeRefFilter, ir.meta.badges]);
+
   const showSearch = table.rows.length >= 5;
   const showCategory = table.rows.length >= 6 && categoryCounts.length >= 2 && categoryCounts.length <= 24;
+  const showBadgeFilter = badgeCounts.length >= 2;
   const normalizedQuery = query.trim().toLowerCase();
-  const hasFilter = normalizedQuery.length > 0 || category !== '__ALL__' || activeRefFilter !== null;
+  const hasFilter =
+    normalizedQuery.length > 0 ||
+    category !== '__ALL__' ||
+    badgeFilter !== '__ALL__' ||
+    activeRefFilter !== null;
 
   const activeTotal = table.rows.filter((r) => evalCondition(r.when, decisions)).length;
   const visibleRows = React.useMemo(() => {
@@ -1197,18 +1295,63 @@ export function TableView({
 
     return refMatchedAll.filter((row) => {
       const active = evalCondition(row.when, decisions);
-      // 常规按 renderMode 隐藏未激活行；若按未激活分支（ghost）筛选且该分支无激活行，则放行显示以便审阅影响面
       if (!active && renderMode === 'clean' && (activeRefFilter === null || hasActiveRefMatch)) {
         return false;
       }
       if (category !== '__ALL__' && (row.cells[0] ?? '').trim() !== category) return false;
+      if (badgeFilter !== '__ALL__' && !row.cells.some((c) => c.includes(`[${badgeFilter}]`))) {
+        return false;
+      }
       if (normalizedQuery) {
         const hay = `${row.id} ${row.cells.join(' ')}`.toLowerCase();
         if (!hay.includes(normalizedQuery)) return false;
       }
       return true;
     });
-  }, [table.rows, decisions, renderMode, category, normalizedQuery, activeRefFilter]);
+  }, [table.rows, decisions, renderMode, category, badgeFilter, normalizedQuery, activeRefFilter]);
+
+  const boards = ir.boards ?? [];
+  const openCreateIssueForRow = (row: (typeof table.rows)[number]) => {
+    if (boards.length === 0) return;
+    const defaultBoard = boards[0];
+    const cleanCells = row.cells
+      .map((c) => c.replace(/@(?:img|audio)\([^)]*\)/g, '').trim())
+      .filter(Boolean);
+    const rowTitle = cleanCells.slice(0, 2).join(' · ').slice(0, 80) || row.id;
+    const summaryLines = table.columns.map((col, idx) => {
+      const val = (row.cells[idx] ?? '').replace(/@(?:img|audio)\([^)]*\)/g, '[媒体]').trim();
+      return `- ${col}: ${val || '-'}`;
+    });
+    setIssueDraft({
+      rowId: row.id,
+      boardId: defaultBoard.id,
+      column: defaultBoard.columns[0]?.id ?? 'open',
+      priority: defaultBoard.priorities[1] ?? defaultBoard.priorities[0] ?? 'P2',
+      title: `[${table.title}] ${rowTitle}`,
+      description: `来源清单行：@${table.id}#${row.id}\n${summaryLines.join('\n')}`,
+    });
+  };
+
+  const handleSubmitRowIssue = async (ev: React.FormEvent) => {
+    ev.preventDefault();
+    if (!issueDraft || !onCreateIssue || !issueDraft.title.trim()) return;
+    setSubmittingIssue(true);
+    try {
+      await onCreateIssue({
+        boardId: issueDraft.boardId,
+        title: issueDraft.title.trim(),
+        column: issueDraft.column,
+        priority: issueDraft.priority,
+        tags: [],
+        description: issueDraft.description.trim(),
+        reproSteps: null,
+        target: { diagram: table.id, element: issueDraft.rowId },
+      });
+      setIssueDraft(null);
+    } finally {
+      setSubmittingIssue(false);
+    }
+  };
 
   const showQuickNodeFilter =
     selectedGraphNode !== null &&
@@ -1239,7 +1382,7 @@ export function TableView({
               : t('table.activeRows', { active: activeTotal, total: table.rows.length })}
           </span>
         </div>
-        {(showSearch || showCategory || showQuickNodeFilter || hasFilter) && (
+        {(showSearch || showCategory || showBadgeFilter || showQuickNodeFilter || hasFilter) && (
           <div className="flex flex-wrap items-center gap-1.5">
             {showQuickNodeFilter && selectedGraphNode && (
               <button
@@ -1325,6 +1468,68 @@ export function TableView({
                 </Select.Portal>
               </Select.Root>
             )}
+            {showBadgeFilter && (
+              <Select.Root
+                value={badgeFilter}
+                onValueChange={(val) => {
+                  if (typeof val === 'string') setBadgeFilter(val);
+                }}
+              >
+                <Select.Trigger
+                  aria-label="按状态徽章筛选"
+                  className="inline-flex h-7 max-w-[160px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2 text-[12px] text-slate-700 transition-colors duration-150 hover:border-blue-300 hover:bg-blue-50/40 cursor-pointer"
+                >
+                  <Tag size={12} className="shrink-0 text-slate-400" aria-hidden="true" />
+                  <span className="truncate font-medium">
+                    {badgeFilter === '__ALL__' ? '全部状态' : badgeFilter}
+                  </span>
+                  <CaretDown size={11} className="shrink-0 text-slate-400" aria-hidden="true" />
+                </Select.Trigger>
+                <Select.Portal>
+                  <Select.Positioner sideOffset={6} align="end" className="z-50">
+                    <Select.Popup className="max-h-[280px] w-[190px] overflow-auto rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg">
+                      <Select.Item
+                        value="__ALL__"
+                        className="flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-[12px] text-slate-800 data-[highlighted]:bg-slate-100 cursor-pointer"
+                      >
+                        <Select.ItemText className="font-medium">全部状态</Select.ItemText>
+                        <span className="flex items-center gap-1.5">
+                          <span className="text-[11px] text-slate-400 tabular-nums">{activeTotal}</span>
+                          <Select.ItemIndicator>
+                            <Check size={13} className="text-blue-600" aria-hidden="true" />
+                          </Select.ItemIndicator>
+                        </span>
+                      </Select.Item>
+                      {badgeCounts.map(([bName, cnt]) => {
+                        const st = badgeStyle(bName, ir);
+                        return (
+                          <Select.Item
+                            key={bName}
+                            value={bName}
+                            className="flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-[12px] text-slate-800 data-[highlighted]:bg-slate-100 cursor-pointer"
+                          >
+                            <Select.ItemText className="inline-flex items-center gap-1.5 truncate font-medium">
+                              <span
+                                className="inline-block h-2 w-2 rounded-full"
+                                style={{ backgroundColor: st.dot }}
+                                aria-hidden="true"
+                              />
+                              {bName}
+                            </Select.ItemText>
+                            <span className="flex shrink-0 items-center gap-1.5">
+                              <span className="text-[11px] text-slate-400 tabular-nums">{cnt}</span>
+                              <Select.ItemIndicator>
+                                <Check size={13} className="text-blue-600" aria-hidden="true" />
+                              </Select.ItemIndicator>
+                            </span>
+                          </Select.Item>
+                        );
+                      })}
+                    </Select.Popup>
+                  </Select.Positioner>
+                </Select.Portal>
+              </Select.Root>
+            )}
             {showSearch && (
               <div className="relative">
                 <MagnifyingGlass
@@ -1358,6 +1563,7 @@ export function TableView({
                 onClick={() => {
                   setQuery('');
                   setCategory('__ALL__');
+                  setBadgeFilter('__ALL__');
                   onClearRefFilter();
                 }}
                 className="inline-flex h-7 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 text-[11px] font-medium text-slate-600 transition-colors duration-150 hover:bg-slate-50 hover:text-slate-900 cursor-pointer"
@@ -1487,6 +1693,22 @@ export function TableView({
                           </td>
                         );
                       }
+                      if (hasInlineMedia(cell)) {
+                        const segs = splitTextWithMedia(cell);
+                        return (
+                          <td key={ci} className="px-3 py-2 text-slate-700 leading-relaxed">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {segs.map((seg, si) =>
+                                seg.kind === 'media' ? (
+                                  <MediaRefPreview key={si} media={seg.media} compact />
+                                ) : (
+                                  <span key={si}>{seg.text}</span>
+                                )
+                              )}
+                            </div>
+                          </td>
+                        );
+                      }
                       return (
                         <td key={ci} className="px-3 py-2 text-slate-700 leading-relaxed">
                           {cell}
@@ -1505,6 +1727,29 @@ export function TableView({
                             siblingRefs={row.refs}
                           />
                         ))}
+                        {boards.length > 0 && onCreateIssue && (
+                          <Tooltip.Root>
+                            <Tooltip.Trigger
+                              type="button"
+                              onClick={(ev) => {
+                                ev.stopPropagation();
+                                openCreateIssueForRow(row);
+                              }}
+                              aria-label="从此行转为看板卡片"
+                              className="inline-flex h-6 items-center gap-0.5 rounded px-1.5 text-[11px] font-medium text-slate-500 transition-colors hover:bg-blue-50 hover:text-blue-700 cursor-pointer"
+                            >
+                              <Plus size={11} aria-hidden="true" />
+                              <span>建单</span>
+                            </Tooltip.Trigger>
+                            <Tooltip.Portal>
+                              <Tooltip.Positioner sideOffset={4} className="z-50">
+                                <Tooltip.Popup className="rounded-md bg-slate-900 px-2 py-1 text-[11px] text-white shadow">
+                                  从此行一键创建看板单据（自动关联 @{table.id}#{row.id}）
+                                </Tooltip.Popup>
+                              </Tooltip.Positioner>
+                            </Tooltip.Portal>
+                          </Tooltip.Root>
+                        )}
                         <button
                           type="button"
                           onClick={(ev) => {
@@ -1538,6 +1783,169 @@ export function TableView({
           </tbody>
         </table>
       </div>
+
+      <Dialog.Root
+        open={issueDraft !== null}
+        onOpenChange={(open) => {
+          if (!open) setIssueDraft(null);
+        }}
+      >
+        <Dialog.Portal>
+          <Dialog.Backdrop className="fixed inset-0 z-50 bg-slate-950/45 backdrop-blur-[1px]" />
+          <Dialog.Popup className="fixed top-1/2 left-1/2 z-50 w-[min(520px,92vw)] -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl">
+            <div className="mb-3 flex items-center justify-between gap-2">
+              <Dialog.Title className="text-sm font-semibold text-slate-900">
+                从清单行创建看板卡片
+              </Dialog.Title>
+              <Dialog.Close
+                aria-label="关闭弹窗"
+                className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer"
+              >
+                <X size={14} aria-hidden="true" />
+              </Dialog.Close>
+            </div>
+            {issueDraft && (
+              <form onSubmit={(ev) => void handleSubmitRowIssue(ev)} className="space-y-3 text-xs">
+                <div className="grid grid-cols-2 gap-2.5">
+                  <label className="space-y-1">
+                    <span className="font-medium text-slate-600">目标看板</span>
+                    <Select.Root
+                      value={issueDraft.boardId}
+                      onValueChange={(val) => {
+                        if (typeof val !== 'string') return;
+                        const nextBd = boards.find((b) => b.id === val);
+                        setIssueDraft((prev) =>
+                          prev
+                            ? {
+                                ...prev,
+                                boardId: val,
+                                column: nextBd?.columns[0]?.id ?? prev.column,
+                                priority: nextBd?.priorities[1] ?? nextBd?.priorities[0] ?? prev.priority,
+                              }
+                            : null
+                        );
+                      }}
+                    >
+                      <Select.Trigger className="flex h-8 w-full items-center justify-between rounded-lg border border-slate-200 bg-white px-2.5 text-slate-800 cursor-pointer">
+                        <span className="truncate">
+                          {boards.find((b) => b.id === issueDraft.boardId)?.title ?? issueDraft.boardId}
+                        </span>
+                        <CaretDown size={12} className="text-slate-400" aria-hidden="true" />
+                      </Select.Trigger>
+                      <Select.Portal>
+                        <Select.Positioner sideOffset={4} className="z-50">
+                          <Select.Popup className="w-[220px] rounded-xl border border-slate-200 bg-white p-1 shadow-lg">
+                            {boards.map((bd) => (
+                              <Select.Item
+                                key={bd.id}
+                                value={bd.id}
+                                className="flex items-center justify-between rounded-lg px-2.5 py-1.5 text-xs text-slate-800 data-[highlighted]:bg-slate-100 cursor-pointer"
+                              >
+                                <Select.ItemText>{bd.title}</Select.ItemText>
+                                <Select.ItemIndicator>
+                                  <Check size={12} className="text-blue-600" aria-hidden="true" />
+                                </Select.ItemIndicator>
+                              </Select.Item>
+                            ))}
+                          </Select.Popup>
+                        </Select.Positioner>
+                      </Select.Portal>
+                    </Select.Root>
+                  </label>
+
+                  <label className="space-y-1">
+                    <span className="font-medium text-slate-600">优先级</span>
+                    <Select.Root
+                      value={issueDraft.priority}
+                      onValueChange={(val) => {
+                        if (typeof val === 'string') {
+                          setIssueDraft((prev) => (prev ? { ...prev, priority: val } : null));
+                        }
+                      }}
+                    >
+                      <Select.Trigger className="flex h-8 w-full items-center justify-between rounded-lg border border-slate-200 bg-white px-2.5 text-slate-800 cursor-pointer">
+                        <span>{issueDraft.priority}</span>
+                        <CaretDown size={12} className="text-slate-400" aria-hidden="true" />
+                      </Select.Trigger>
+                      <Select.Portal>
+                        <Select.Positioner sideOffset={4} className="z-50">
+                          <Select.Popup className="w-[160px] rounded-xl border border-slate-200 bg-white p-1 shadow-lg">
+                            {(boards.find((b) => b.id === issueDraft.boardId)?.priorities ?? ['P0', 'P1', 'P2', 'P3']).map(
+                              (p) => (
+                                <Select.Item
+                                  key={p}
+                                  value={p}
+                                  className="flex items-center justify-between rounded-lg px-2.5 py-1.5 text-xs text-slate-800 data-[highlighted]:bg-slate-100 cursor-pointer"
+                                >
+                                  <Select.ItemText>{p}</Select.ItemText>
+                                  <Select.ItemIndicator>
+                                    <Check size={12} className="text-blue-600" aria-hidden="true" />
+                                  </Select.ItemIndicator>
+                                </Select.Item>
+                              )
+                            )}
+                          </Select.Popup>
+                        </Select.Positioner>
+                      </Select.Portal>
+                    </Select.Root>
+                  </label>
+                </div>
+
+                <label className="block space-y-1">
+                  <span className="font-medium text-slate-600">标题</span>
+                  <input
+                    type="text"
+                    required
+                    value={issueDraft.title}
+                    onChange={(ev) =>
+                      setIssueDraft((prev) => (prev ? { ...prev, title: ev.target.value } : null))
+                    }
+                    className="h-8 w-full rounded-lg border border-slate-200 px-2.5 text-slate-800 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 outline-none"
+                  />
+                </label>
+
+                <label className="block space-y-1">
+                  <span className="font-medium text-slate-600">说明与核对摘录</span>
+                  <textarea
+                    rows={4}
+                    value={issueDraft.description}
+                    onChange={(ev) =>
+                      setIssueDraft((prev) => (prev ? { ...prev, description: ev.target.value } : null))
+                    }
+                    className="w-full rounded-lg border border-slate-200 p-2.5 text-slate-800 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 outline-none"
+                  />
+                </label>
+
+                <div className="flex items-center justify-between pt-1">
+                  <span className="font-mono text-[11px] text-slate-400">
+                    自动关联：@{table.id}#{issueDraft.rowId}
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setIssueDraft(null)}
+                      className="h-8 rounded-lg border border-slate-200 px-3 font-medium text-slate-600 hover:bg-slate-50 cursor-pointer"
+                    >
+                      取消
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={submittingIssue || !issueDraft.title.trim()}
+                      aria-busy={submittingIssue}
+                      className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 font-medium text-white hover:bg-blue-700 disabled:opacity-50 cursor-pointer"
+                    >
+                      {submittingIssue && (
+                        <CircleNotch size={13} className="animate-spin" aria-hidden="true" />
+                      )}
+                      {submittingIssue ? '提交中...' : '创建卡片'}
+                    </button>
+                  </div>
+                </div>
+              </form>
+            )}
+          </Dialog.Popup>
+        </Dialog.Portal>
+      </Dialog.Root>
     </div>
   );
 }
@@ -1548,6 +1956,7 @@ export function DocView({
   decisions,
   renderMode,
   comments,
+  issues = [],
   selectedTarget,
   onJumpRef,
   onSelectTarget,
@@ -1561,6 +1970,7 @@ export function DocView({
   decisions: Record<string, DecisionValue>;
   renderMode: string;
   comments: CommentEntry[];
+  issues?: IssueEntry[];
   selectedTarget: CommentTarget | null;
   onJumpRef: (ref: RefTarget) => void;
   onSelectTarget: (t: CommentTarget | null) => void;
@@ -1599,21 +2009,31 @@ export function DocView({
   const usedDecisions = ir.decisions.filter((d) => usedIds.has(d.id));
 
   const renderRichText = (text: string) => {
-    const parts = text.split(/(@[A-Za-z0-9_-]+(?:#[A-Za-z0-9_-]+)?)/g);
-    return parts.map((part, idx) => {
-      const m = part.match(/^@([A-Za-z0-9_-]+)(?:#([A-Za-z0-9_-]+))?$/);
-      if (m) {
-        return (
-          <RefLinkChip
-            key={idx}
-            refTarget={{ diagram: m[1], element: m[2] ?? null }}
-            ir={ir}
-            onJumpRef={onJumpRef}
-            variant="inline-doc"
-          />
-        );
+    const mediaSegs = splitTextWithMedia(text);
+    return mediaSegs.map((seg, sIdx) => {
+      if (seg.kind === 'media') {
+        return <MediaRefPreview key={`m-${sIdx}`} media={seg.media} compact={false} />;
       }
-      return <React.Fragment key={idx}>{part}</React.Fragment>;
+      const parts = seg.text.split(/(@[A-Za-z0-9_-]+(?:#[A-Za-z0-9_-]+)?)/g);
+      return (
+        <React.Fragment key={`t-${sIdx}`}>
+          {parts.map((part, idx) => {
+            const m = part.match(/^@([A-Za-z0-9_-]+)(?:#([A-Za-z0-9_-]+))?$/);
+            if (m) {
+              return (
+                <RefLinkChip
+                  key={idx}
+                  refTarget={{ diagram: m[1], element: m[2] ?? null }}
+                  ir={ir}
+                  onJumpRef={onJumpRef}
+                  variant="inline-doc"
+                />
+              );
+            }
+            return <React.Fragment key={idx}>{part}</React.Fragment>;
+          })}
+        </React.Fragment>
+      );
     });
   };
 
@@ -1671,9 +2091,11 @@ export function DocView({
           block={b}
           ir={ir}
           decisions={decisions}
+          issues={issues}
           active={active}
           selected={isSelected}
           commentCount={commentCount}
+          onJumpRef={onJumpRef}
           onSelectTarget={onSelectTarget}
           onInspectTarget={onInspectTarget}
           onChangeDecision={onChangeDecision}

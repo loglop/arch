@@ -25,6 +25,18 @@ export interface Diagnostic {
   message: string;
 }
 
+export interface MediaRefIr {
+  kind: 'image' | 'audio' | string;
+  mount: string;
+  path: string;
+  crop?: [number, number, number, number] | null;
+  tile?: [number, number, number] | null;
+  grid?: [number, number, number, number] | null;
+  scale?: number | null;
+  pixelated?: boolean;
+  label?: string | null;
+}
+
 export interface RefTarget {
   diagram: string;
   element?: string | null;
@@ -153,6 +165,8 @@ export interface NodeIr {
   code: string[];
   jira: string[];
   links: RefTarget[];
+  media?: MediaRefIr | null;
+  audio?: MediaRefIr | null;
   meta: NodeMetaItem[];
   when?: ConditionExpr | null;
   choice?: NodeChoiceMeta | null;
@@ -213,6 +227,8 @@ export interface ErIr {
 export interface TimelineIr {
   id: string;
   title: string;
+  axisKind?: 'time' | 'stages' | string;
+  stages?: string[];
   axisStart: string;
   axisEnd: string;
   tick?: string | null;
@@ -252,9 +268,19 @@ export interface TableIr {
   rows: TableRowIr[];
 }
 
+export interface ChartSourceRef {
+  kind: 'graph' | 'table' | 'board' | string;
+  id: string;
+  label?: string | null;
+}
+
 export interface DocChartSpec {
-  chartKind: 'preset_compare' | 'decision_breakdown' | string;
+  chartKind: 'preset_compare' | 'decision_breakdown' | 'status_summary' | 'parity_overview' | string;
+  sourceKind?: 'graph' | 'table' | 'board' | string;
   sourceGraph: string;
+  sources?: ChartSourceRef[];
+  doneBadges?: string[];
+  partialBadges?: string[];
   stackBy: string[];
   baseline?: string | null;
   unit?: string | null;
@@ -298,10 +324,69 @@ export interface ViewIr {
   }[];
 }
 
+export interface BoardColumnIr {
+  id: string;
+  title: string;
+  color: string;
+  terminal?: boolean;
+}
+
+export interface BoardSeedItemIr {
+  id: string;
+  title: string;
+  column: string;
+  priority: string;
+  tags: string[];
+  description: string;
+  reproSteps?: string | null;
+  target?: RefTarget | null;
+  when?: ConditionExpr | null;
+  span?: SourceSpan | null;
+}
+
+export interface BoardIr {
+  id: string;
+  title: string;
+  kind: 'issue' | 'bug' | 'task' | string;
+  prefix: string;
+  columns: BoardColumnIr[];
+  priorities: string[];
+  tags: string[];
+  items: BoardSeedItemIr[];
+  span?: SourceSpan | null;
+}
+
+export interface IssueEntry {
+  id: string;
+  boardId: string;
+  title: string;
+  column: string;
+  priority: string;
+  tags: string[];
+  description: string;
+  reproSteps?: string | null;
+  target?: RefTarget | null;
+  author?: string | null;
+  createdAt: string;
+  updatedAt: string;
+  resolution?: string | null;
+}
+
+export interface IssuesStore {
+  schemaVersion: number;
+  issues: IssueEntry[];
+}
+
 export interface WorkspaceIr {
   workspaceDir: string;
   hash: string;
-  meta: { title: string; theme: string; description?: string | null; badges: Record<string, BadgeDef> };
+  meta: {
+    title: string;
+    theme: string;
+    description?: string | null;
+    badges: Record<string, BadgeDef>;
+    assets?: Record<string, string>;
+  };
   decisions: DecisionDef[];
   presets: PresetDef[];
   graphs: GraphIr[];
@@ -310,6 +395,7 @@ export interface WorkspaceIr {
   timelines: TimelineIr[];
   tables: TableIr[];
   docs: DocIr[];
+  boards?: BoardIr[];
   views: ViewIr[];
   diagnostics: Diagnostic[];
   files: { relPath: string; bytes: number; lines: number }[];
@@ -363,6 +449,7 @@ export interface WorkspaceBundle {
   ir: WorkspaceIr;
   state: WorkspaceState;
   comments: CommentsStore;
+  issues?: IssuesStore;
   metrics: Record<string, { label: string; value: number }[]>;
 }
 

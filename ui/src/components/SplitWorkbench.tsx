@@ -5,6 +5,7 @@ import {
   FileText,
   FlowArrow,
   Graph,
+  Kanban,
   Table as TableIcon,
   Timer,
   X,
@@ -12,7 +13,7 @@ import {
 import type { ViewIr, WorkspaceIr } from '../types/arch';
 import { useI18n } from '../lib/i18n';
 
-export type WorkbenchItemKind = 'graph' | 'timeline' | 'er' | 'sequence' | 'table' | 'doc';
+export type WorkbenchItemKind = 'graph' | 'timeline' | 'er' | 'sequence' | 'table' | 'doc' | 'board';
 
 export interface WorkbenchTab {
   id: string; // `${kind}:${targetId}`
@@ -414,6 +415,7 @@ export function lookupWorkbenchTitle(ir: WorkspaceIr, kind: WorkbenchItemKind, i
   if (kind === 'sequence') return ir.sequences.find((x) => x.id === id)?.title ?? id;
   if (kind === 'table') return ir.tables.find((x) => x.id === id)?.title ?? id;
   if (kind === 'doc') return ir.docs.find((x) => x.id === id)?.title ?? id;
+  if (kind === 'board') return (ir.boards ?? []).find((x) => x.id === id)?.title ?? id;
   return id;
 }
 
@@ -431,6 +433,8 @@ function TabIcon({ kind }: { kind: WorkbenchItemKind }) {
       return <TableIcon size={14} className="shrink-0" aria-hidden="true" />;
     case 'doc':
       return <FileText size={14} className="shrink-0" aria-hidden="true" />;
+    case 'board':
+      return <Kanban size={14} className="shrink-0" aria-hidden="true" />;
   }
 }
 

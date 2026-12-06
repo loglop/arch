@@ -19,12 +19,15 @@ import {
   FolderOpen,
   FolderPlus,
   Layout,
+  Monitor,
+  Moon,
   PencilSimple,
   Plus,
   ShieldCheck,
   SidebarSimple,
   SignOut,
   Sparkle,
+  Sun,
   Translate,
   Trash,
   TreeStructure,
@@ -57,8 +60,10 @@ import {
 } from './lib/api';
 import { enforceConfirmedDecisions, evalCondition, findDocBlock } from './lib/eval';
 import { useI18n } from './lib/i18n';
+import { useTheme } from './lib/theme';
 import { GraphCanvas } from './components/GraphCanvas';
 import { ErCanvas } from './components/ErCanvas';
+import { BoardView } from './components/BoardView';
 import { DocView, SequenceView, TableView, TimelineView } from './components/RichDiagrams';
 import { StudioSidebar } from './components/StudioSidebar';
 import { InspectorDrawer, type DrawerMode } from './components/InspectorDrawer';
@@ -213,9 +218,15 @@ function initialWorkbenchForBundle(
 
 export function App() {
   const { locale, toggleLocale, t } = useI18n();
+  const { preference: themePref, resolvedTheme, setPreference: setThemePref, setWorkspaceDefaultTheme } =
+    useTheme();
   const standalone = isStandaloneMode();
   const hasFsa = standalone && standaloneHelpers.hasFileSystemAccess();
   const [bundle, setBundle] = useState<WorkspaceBundle | null>(null);
+
+  useEffect(() => {
+    setWorkspaceDefaultTheme(bundle?.ir.meta.theme ?? null);
+  }, [bundle?.ir.meta.theme, setWorkspaceDefaultTheme]);
   const [recent, setRecent] = useState<RecentWorkspace[]>([]);
   const [loading, setLoading] = useState(true);
   const [busyAction, setBusyAction] = useState(false);
@@ -674,6 +685,7 @@ export function App() {
       else if (ir.sequences.some((s) => s.id === ref.diagram)) kind = 'sequence';
       else if (ir.tables.some((t) => t.id === ref.diagram)) kind = 'table';
       else if (ir.docs.some((d) => d.id === ref.diagram)) kind = 'doc';
+      else if ((ir.boards ?? []).some((b) => b.id === ref.diagram)) kind = 'board';
 
       if (!kind) {
         notify(t('toast.refNotFound', { diagram: ref.diagram }), 'err');
@@ -1101,6 +1113,65 @@ export function App() {
     notify(t('toast.commentsJsonExported'));
   };
 
+  const handleCreateIssue = useCallback(
+    async (payload: {
+      boardId: string;
+      title: string;
+      column: string;
+      priority: string;
+      tags: string[];
+      description: string;
+      reproSteps: string | null;
+      target: RefTarget | null;
+    }) => {
+      try {
+        const created = await archApi.addIssue(payload);
+        await refresh(true);
+        notify(`已录入 ${created.id}：${created.title}`);
+      } catch (e) {
+        notify(e instanceof Error ? e.message : String(e), 'err');
+      }
+    },
+    [refresh, notify]
+  );
+
+  const handleUpdateIssue = useCallback(
+    async (
+      id: string,
+      patch: {
+        title?: string;
+        column?: string;
+        priority?: string;
+        tags?: string[];
+        description?: string;
+        reproSteps?: string | null;
+        target?: RefTarget | null;
+        resolution?: string | null;
+      }
+    ) => {
+      try {
+        await archApi.updateIssue(id, patch);
+        await refresh(true);
+      } catch (e) {
+        notify(e instanceof Error ? e.message : String(e), 'err');
+      }
+    },
+    [refresh, notify]
+  );
+
+  const handleDeleteIssue = useCallback(
+    async (id: string) => {
+      try {
+        await archApi.deleteIssue(id);
+        await refresh(true);
+        notify(`已删除条目 ${id}`);
+      } catch (e) {
+        notify(e instanceof Error ? e.message : String(e), 'err');
+      }
+    },
+    [refresh, notify]
+  );
+
   const handleAddComment = async (target: CommentTarget, body: string) => {
     if (!bundle) return;
     setBusyAction(true);
@@ -1389,6 +1460,7 @@ export function App() {
             onInspectTarget={handleInspectTarget}
             onChangeDecision={handleChangeDecision}
             onToggleRenderMode={handleToggleRenderMode}
+            onCreateIssue={handleCreateIssue}
           />
         ) : null;
       }
@@ -1401,6 +1473,7 @@ export function App() {
             decisions={state.decisions}
             renderMode={state.renderMode}
             comments={comments.comments}
+            issues={bundle.issues?.issues ?? []}
             selectedTarget={selectedTarget}
             onJumpRef={handleJumpRef}
             onSelectTarget={handleSelectTarget}
@@ -1408,6 +1481,21 @@ export function App() {
             onChangeDecision={handleChangeDecision}
             onApplyPreset={handleApplyPreset}
             onToggleRenderMode={handleToggleRenderMode}
+          />
+        ) : null;
+      }
+      if (tab.kind === 'board') {
+        const bd = (ir.boards ?? []).find((x) => x.id === tab.targetId);
+        return bd ? (
+          <BoardView
+            board={bd}
+            ir={ir}
+            decisions={state.decisions}
+            issues={bundle.issues?.issues ?? []}
+            onJumpRef={handleJumpRef}
+            onCreateIssue={handleCreateIssue}
+            onUpdateIssue={handleUpdateIssue}
+            onDeleteIssue={handleDeleteIssue}
           />
         ) : null;
       }
@@ -1428,6 +1516,9 @@ export function App() {
       handleClearTableRefFilter,
       handleChangeDecision,
       handleApplyPreset,
+      handleCreateIssue,
+      handleUpdateIssue,
+      handleDeleteIssue,
       handleToggleRenderMode,
       t,
     ]
@@ -1978,6 +2069,47 @@ export function App() {
                 </Menu.Root>
               </>
             )}
+
+            {/* Theme Switcher (Light / Dark / System) */}
+            <Menu.Root>
+              <Menu.Trigger
+                aria-label="切换明暗主题"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 transition-colors duration-150 hover:bg-slate-50 hover:text-slate-900 cursor-pointer"
+              >
+                {resolvedTheme === 'dark' ? (
+                  <Moon size={15} weight="duotone" className="text-blue-400" aria-hidden="true" />
+                ) : (
+                  <Sun size={15} weight="duotone" className="text-amber-500" aria-hidden="true" />
+                )}
+              </Menu.Trigger>
+              <Menu.Portal>
+                <Menu.Positioner sideOffset={6} align="end" className="z-50">
+                  <Menu.Popup className="w-40 rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg">
+                    {(
+                      [
+                        { id: 'light', label: '浅色主题', Icon: Sun },
+                        { id: 'dark', label: '暗色主题', Icon: Moon },
+                        { id: 'system', label: '跟随系统', Icon: Monitor },
+                      ] as const
+                    ).map(({ id, label, Icon }) => (
+                      <Menu.Item
+                        key={id}
+                        onClick={() => setThemePref(id)}
+                        className="flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-[12.5px] text-slate-800 data-[highlighted]:bg-slate-100 cursor-pointer"
+                      >
+                        <span className="inline-flex items-center gap-2">
+                          <Icon size={14} className="text-slate-500" aria-hidden="true" />
+                          {label}
+                        </span>
+                        {themePref === id && (
+                          <Check size={13} className="text-blue-600" aria-hidden="true" />
+                        )}
+                      </Menu.Item>
+                    ))}
+                  </Menu.Popup>
+                </Menu.Positioner>
+              </Menu.Portal>
+            </Menu.Root>
 
             {/* Compact Bilingual Toggle (EN / 中文) */}
             <IconTooltip label={t('lang.switchTooltip')}>

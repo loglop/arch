@@ -10,6 +10,7 @@ import {
   FileText,
   FlowArrow,
   Graph,
+  Kanban,
   Table as TableIcon,
   Timer,
   X,
@@ -131,8 +132,21 @@ export function StudioSidebar({
             </OutlineGroup>
           )}
 
-          {(ir.tables.length > 0 || ir.docs.length > 0) && (
+          {(ir.tables.length > 0 || ir.docs.length > 0 || (ir.boards?.length ?? 0) > 0) && (
             <OutlineGroup title={t('sidebar.groupTablesDocs')}>
+              {(ir.boards ?? []).map((bd) => (
+                <OutlineRow
+                  key={`board-${bd.id}`}
+                  active={isActive('board', bd.id)}
+                  opened={isOpen('board', bd.id)}
+                  icon={<Kanban size={15} aria-hidden="true" />}
+                  label={bd.title}
+                  onClick={() => {
+                    onOpenItem('board', bd.id);
+                    onCloseMobile();
+                  }}
+                />
+              ))}
               {ir.tables.map((tb) => (
                 <OutlineRow
                   key={`table-${tb.id}`}

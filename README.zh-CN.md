@@ -10,7 +10,7 @@
 
 - **在线无服务演播室（纯前端 WASM）**：[https://arch.loglop.app](https://arch.loglop.app)
 - **产品官网**：[https://arch.loglop.org](https://arch.loglop.org)
-- **预编译发布包**：[GitHub Releases (`v0.1.1`)](https://github.com/loglop/arch/releases) · [更新日志 (CHANGELOG)](./CHANGELOG.md)
+- **预编译发布包**：[GitHub Releases (`v0.1.2`)](https://github.com/loglop/arch/releases) · [更新日志 (CHANGELOG)](./CHANGELOG.md)
 
 ---
 
@@ -19,7 +19,7 @@
 传统画图工具每次只能冻结一种静态画法。在真实架构评审中，团队往往要并行权衡多个互斥方案（统一收单 vs 多主体分账、数据库查询 vs Elasticsearch 检索、审计事件流开关等），并让架构图、ER 模型、跑批时间轴、工量对比图与清册表始终保持单一真相源一致。
 
 - **Branch-as-Node 显式分支建模（`choice`）**：互斥分支通过 `choice <decision> { option <val> { ... } }` 声明为画布上的独立节点。评审时可在对比态（`ghost`）同屏比较所有候选方案，或在终态（`clean`）一键收敛到最终选型。
-- **6 类互链视图**：支持 `graph`（架构/拓扑图）、`sequence`（时序图）、`er`（实体关系图）、`timeline`（跑批/甘特时间轴）、`table`（联动对照表）与 `doc`（说明文档与动态工量对比 `chart`），跨图统一使用 `@diagram#element` 引用并由编译器静态校验。
+- **7 类互链视图**：支持 `graph`（架构/拓扑图）、`sequence`（时序图）、`er`（实体关系图）、`timeline`（跑批与 `stages` 阶段路线图）、`table`（联动对照表）、`board`（交互式任务/缺陷看板）与 `doc`（说明文档、动态 `chart` / `status_summary` / `parity_overview` 图表与受控 `@img` / `@audio` 内联预览），跨图统一使用 `@diagram#element` 引用并由编译器静态校验。
 - **零依赖离线打包导出**：一键导出与侧栏大纲一致的标准 GFM Markdown 文件树、静态矢量 SVG（自动降级纯 GFM）以及双击即开的零依赖离线 `index.html` 浏览壳。
 - **Agent 原生改图闭环**：评审评论记录在 `.arch/comments.json` 中，CLI 自动回填精确的 `file:line:col` 源码定位，方便 AI 编程 Agent 读取意见、修改 `.arch`、执行 `arch check --json` 静态门禁并标记已解决。
 
@@ -32,7 +32,7 @@
 | **1. 无服务纯前端演播室（WASM）** | [https://arch.loglop.app](https://arch.loglop.app) | 在浏览器纯内存中运行 `arch-wasm`（绝不上传、不写本地缓存）。支持内置电商架构示例与拖拽/选择本机 `.arch` 目录（Chromium 支持完整读写；Safari / Firefox 支持只读浏览及 `comments.json` 载入/拖放/导出）。 |
 | **2. 原生桌面 WebView 客户端** | `arch` 或 `arch gui ./my-arch` | 零端口原生桌面应用（macOS / Windows），Rust 进程内嵌 WebView 并实时监听本地文件变更。 |
 | **3. 单二进制 HTTP / SSE 服务端** | `arch serve --host 127.0.0.1 --port 4180 --workspace ./my-arch` | 单文件内嵌前端静态资源，支持 SSE 热更新、应用内目录浏览器，以及 `--unix-socket` / `ARCH_UNIX_SOCKET` 反向代理接入。 |
-| **4. Agent 与 CI 命令行工具** | `arch dsl` / `check` / `comments` / `resolve` / `export` / `init` | 内置完整语法文档与 `--json` 结构化输出，开箱接入 CI 门禁与 AI Agent 工作流。 |
+| **4. Agent 与 CI 命令行工具** | `arch dsl` / `check` / `comments` / `resolve` / `reopen` / `issues` / `query` / `export` / `init` | 内置完整语法文档、`--json` 结构化输出、多条件筛选统计与批量校验更新，开箱接入 CI 门禁与 AI Agent 工作流。 |
 
 ---
 
@@ -80,15 +80,15 @@ graph checkout_flow "核心履约路径" {
 
 ## 安装与构建
 
-### 下载预编译发布包（`v0.1.1`）
+### 下载预编译发布包（`v0.1.2`）
 
-前往 [GitHub Releases](https://github.com/loglop/arch/releases/tag/v0.1.1) 下载对应平台产物，并可用 `SHA256SUMS.txt` 校验完整性：
+前往 [GitHub Releases](https://github.com/loglop/arch/releases/tag/v0.1.2) 下载对应平台产物，并可用 `SHA256SUMS.txt` 校验完整性：
 
-- **macOS (Apple Silicon)**：`arch-v0.1.1-aarch64-apple-darwin.tar.gz`（桌面 GUI + Web 服务端 + CLI）
-- **macOS (Intel)**：`arch-v0.1.1-x86_64-apple-darwin.tar.gz`（桌面 GUI + Web 服务端 + CLI）
-- **Windows (x64)**：`arch-v0.1.1-x86_64-pc-windows-msvc.zip`（WebView2 GUI + Web 服务端 + CLI）
-- **Linux (x64 静态 musl)**：`arch-v0.1.1-x86_64-unknown-linux-musl.tar.gz`（无头 Web 服务端 + CLI）
-- **纯前端自托管静态包**：`arch-v0.1.1-web-standalone.tar.gz`（无服务 WASM 演播室）
+- **macOS (Apple Silicon)**：`arch-v0.1.2-aarch64-apple-darwin.tar.gz`（桌面 GUI + Web 服务端 + CLI）
+- **macOS (Intel)**：`arch-v0.1.2-x86_64-apple-darwin.tar.gz`（桌面 GUI + Web 服务端 + CLI）
+- **Windows (x64)**：`arch-v0.1.2-x86_64-pc-windows-msvc.zip`（WebView2 GUI + Web 服务端 + CLI）
+- **Linux (x64 静态 musl)**：`arch-v0.1.2-x86_64-unknown-linux-musl.tar.gz`（无头 Web 服务端 + CLI）
+- **纯前端自托管静态包**：`arch-v0.1.2-web-standalone.tar.gz`（无服务 WASM 演播室）
 
 ### 从源码构建
 
@@ -145,8 +145,8 @@ arch export ./my-spec --format zip -o ./architecture-export.zip
 - `crates/arch-assets` — `rust-embed` 内嵌静态前端资源加载层
 - `crates/arch-app` — 传输无关的 API 分发器、文件系统监听器与只读目录浏览器
 - `crates/arch-desktop` — 零端口原生 WebView 桌面外壳（`tao` + `wry`）
-- `crates/arch-cli` — 统一 `arch` 可执行入口（`gui` / `serve` / `dsl` / `check` / `comments` / `resolve` / `export` / `init`）
-- `ui/` — React + TypeScript + Vite 演播室前端（支持中英双语自动检测与切换）
+- `crates/arch-cli` — 统一 `arch` 可执行入口（`gui` / `serve` / `dsl` / `check` / `comments` / `resolve` / `reopen` / `issues` / `query` / `export` / `init`）
+- `ui/` — React + TypeScript + Vite 演播室前端（支持中英双语自动检测与浅色/暗色主题切换）
 
 ---
 

@@ -1,0 +1,97 @@
+// 阶段路线图、交互式看板与状态分布图表示范（通用电商订单与履约平台）
+
+timeline release_roadmap "版本交付阶段路线图" {
+  axis: stages(["M1", "M2", "M3", "M4", "M5"])
+
+  lane core_track "订单与清算主链" {
+    bar RM_ORD "订单状态机与风控底盘" ["M1" .. "M2"] [复用] {
+      link: @checkout_flow#N_ORD
+      note: "已稳定运行的核心交易底座"
+    }
+    bar RM_PAY "支付清算链路升级" ["M2" .. "M4"] [微调] {
+      link: @checkout_flow#N_PAY_UNI
+      note: "按决策切换统一收单或分账网关"
+    }
+  }
+
+  lane ops_track "检索与可观测性" {
+    bar RM_ES "检索集群与增量索引" ["M3" .. "M5"] [新开发] {
+      tentative: true
+      risk: "需完成全量回填压测后锁定上线窗口"
+    }
+  }
+
+  milestone MS_REVIEW "架构评审锁版" at "M3" [微调]
+}
+
+board delivery_board "交付任务与缺陷看板" {
+  kind: bug
+  prefix: "ISS"
+  priorities: [P0, P1, P2, P3]
+  tags: [订单, 清算, 检索, 对账]
+
+  columns {
+    open        "待处理" { color: red }
+    in_progress "处理中" { color: amber }
+    verify      "待验证" { color: blue }
+    done        "已闭环" { color: green, terminal: true }
+  }
+
+  item ISS-001 "分账模式下清分子单幂等键补全" {
+    column: open
+    priority: P1
+    tags: [清算, 对账]
+    note: "多主体分账重试时需防止重复入账"
+    steps: "1. 切换至分账模式 2. 模拟网关回调超时重试 3. 检查子单流水唯一性"
+    link: @checkout_flow#N_ORD
+  }
+
+  item ISS-002 "订单检索慢查询索引基线压测" {
+    column: in_progress
+    priority: P2
+    tags: [检索]
+    note: "对比只读从库与 ES 集群在 1000 QPS 下的 P99 延迟"
+  }
+
+  item ISS-003 "核心交易链路状态机边界单测补齐" {
+    column: done
+    priority: P2
+    tags: [订单]
+    note: "覆盖取消、退款与部分履约状态转移"
+  }
+}
+
+doc delivery_summary "交付进度与看板概览" {
+  row(cols: "1fr 1fr", gap: 12) {
+    chart scope_status "任务清册状态分布" {
+      source: table(task_catalog)
+      kind: status_summary
+      stack_by: [复用, 微调, 新开发]
+      unit: "项"
+    }
+
+    chart board_status "看板实时状态分布" {
+      source: board(delivery_board)
+      kind: status_summary
+      unit: "条"
+    }
+  }
+
+  chart overall_parity "跨源交付对齐总览" {
+    kind: parity_overview
+    sources: [
+      table(task_catalog) "任务清册",
+      board(delivery_board) "交付与缺陷看板"
+    ]
+    done_badges: [复用, 已有]
+    partial_badges: [微调, 改造]
+    unit: "项"
+  }
+
+  callout tip "协同工作流提示与静态资产示例" {
+    """
+    可在 @delivery_board 直接录入新问题或拖拽切换状态列；路线图进度见 @release_roadmap。
+    支持受控静态媒体切片预览：@img(media, "service-icons.svg", crop: [0, 0, 32, 32], scale: 1) @img(media, "service-icons.svg", crop: [32, 0, 32, 32], scale: 1)
+    """
+  }
+}

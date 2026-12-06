@@ -1,5 +1,10 @@
-use arch_ir::{ConditionExpr, Diagnostic, RefTarget, SourceSpan, WorkspaceIr};
+use arch_ir::{
+    media_kind_matches_mime, media_mime_for_path, parse_inline_media_refs, ConditionExpr,
+    Diagnostic, MediaRefIr, RefTarget, SourceSpan, WorkspaceIr,
+};
 use std::collections::{BTreeMap, HashSet};
+#[cfg(feature = "fs")]
+use std::path::Path;
 
 pub fn validate_workspace(ir: &mut WorkspaceIr) {
     let mut diags: Vec<Diagnostic> = Vec::new();
@@ -64,6 +69,12 @@ pub fn validate_workspace(ir: &mut WorkspaceIr) {
         doc.visit_blocks(&mut |b| {
             entry.insert(b.id.clone());
         });
+    }
+    for bd in &ir.boards {
+        let entry = symbols.entry(bd.id.clone()).or_default();
+        for item in &bd.items {
+            entry.insert(item.id.clone());
+        }
     }
 
     // 3. Validate presets
@@ -166,6 +177,12 @@ pub fn validate_workspace(ir: &mut WorkspaceIr) {
             for l in &n.links {
                 validate_ref(l, n.span.as_ref(), &symbols, &mut diags);
             }
+            if let Some(m) = &n.media {
+                validate_media_ref(m, n.span.as_ref(), ir, &mut diags);
+            }
+            if let Some(a) = &n.audio {
+                validate_media_ref(a, n.span.as_ref(), ir, &mut diags);
+            }
         }
         for e in &g.edges {
             if !g_elems.contains(&e.from) {
@@ -176,6 +193,102 @@ pub fn validate_workspace(ir: &mut WorkspaceIr) {
             }
             if let Some(w) = &e.when {
                 validate_when(w, e.span.as_ref(), &decision_opts, &mut diags);
+            }
+        }
+    }
+
+    // 4b. Validate timelines (stages axis) and boards
+    for tl in &ir.timelines {
+        if tl.axis_kind == "stages" {
+            if tl.stages.is_empty() {
+                push_diag(
+                    &mut diags,
+                    "error",
+                    tl.span.as_ref(),
+                    format!("Timeline '{}' uses stages axis but defines no stages", tl.id),
+                );
+            } else {
+                let stage_set: HashSet<&str> = tl.stages.iter().map(|s| s.as_str()).collect();
+                for lane in &tl.lanes {
+                    for bar in &lane.bars {
+                        if !stage_set.contains(bar.start.as_str()) {
+                            push_diag(
+                                &mut diags,
+                                "warning",
+                                bar.span.as_ref().or(tl.span.as_ref()),
+                                format!(
+                                    "Timeline '{}' bar '{}' start stage '{}' is not listed in axis stages",
+                                    tl.id, bar.id, bar.start
+                                ),
+                            );
+                        }
+                        if !stage_set.contains(bar.end.as_str()) {
+                            push_diag(
+                                &mut diags,
+                                "warning",
+                                bar.span.as_ref().or(tl.span.as_ref()),
+                                format!(
+                                    "Timeline '{}' bar '{}' end stage '{}' is not listed in axis stages",
+                                    tl.id, bar.id, bar.end
+                                ),
+                            );
+                        }
+                    }
+                }
+                for ms in &tl.milestones {
+                    if !stage_set.contains(ms.at.as_str()) {
+                        push_diag(
+                            &mut diags,
+                            "warning",
+                            tl.span.as_ref(),
+                            format!(
+                                "Timeline '{}' milestone '{}' stage '{}' is not listed in axis stages",
+                                tl.id, ms.id, ms.at
+                            ),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    for bd in &ir.boards {
+        if bd.columns.is_empty() {
+            push_diag(
+                &mut diags,
+                "error",
+                bd.span.as_ref(),
+                format!("Board '{}' must declare at least one column", bd.id),
+            );
+        }
+        let mut col_ids: HashSet<&str> = HashSet::new();
+        for c in &bd.columns {
+            if !col_ids.insert(c.id.as_str()) {
+                push_diag(
+                    &mut diags,
+                    "error",
+                    bd.span.as_ref(),
+                    format!("Board '{}' defines duplicate column '{}'", bd.id, c.id),
+                );
+            }
+        }
+        for item in &bd.items {
+            if !col_ids.is_empty() && !col_ids.contains(item.column.as_str()) {
+                push_diag(
+                    &mut diags,
+                    "error",
+                    item.span.as_ref().or(bd.span.as_ref()),
+                    format!(
+                        "Board '{}' item '{}' references unknown column '{}'",
+                        bd.id, item.id, item.column
+                    ),
+                );
+            }
+            if let Some(w) = &item.when {
+                validate_when(w, item.span.as_ref(), &decision_opts, &mut diags);
+            }
+            if let Some(rf) = &item.target {
+                validate_ref(rf, item.span.as_ref(), &symbols, &mut diags);
             }
         }
     }
@@ -204,39 +317,91 @@ pub fn validate_workspace(ir: &mut WorkspaceIr) {
             for rf in &r.refs {
                 validate_ref(rf, r.span.as_ref(), &symbols, &mut diags);
             }
+            for cell in &r.cells {
+                for m in parse_inline_media_refs(cell) {
+                    validate_media_ref(&m, r.span.as_ref().or(tb.span.as_ref()), ir, &mut diags);
+                }
+            }
         }
     }
     let graph_ids: HashSet<&str> = ir.graphs.iter().map(|g| g.id.as_str()).collect();
+    let table_ids: HashSet<&str> = ir.tables.iter().map(|t| t.id.as_str()).collect();
+    let board_ids: HashSet<&str> = ir.boards.iter().map(|b| b.id.as_str()).collect();
     let preset_names: HashSet<&str> = ir.presets.iter().map(|p| p.name.as_str()).collect();
     for doc in &ir.docs {
         doc.visit_blocks(&mut |b| {
             if let Some(w) = &b.when {
                 validate_when(w, b.span.as_ref(), &decision_opts, &mut diags);
             }
+            for m in parse_inline_media_refs(&b.content) {
+                validate_media_ref(&m, b.span.as_ref().or(doc.span.as_ref()), ir, &mut diags);
+            }
             if b.kind == "chart"
                 && let Some(spec) = &b.chart
             {
-                if spec.chart_kind != "preset_compare" && spec.chart_kind != "decision_breakdown" {
+                if spec.chart_kind != "preset_compare"
+                    && spec.chart_kind != "decision_breakdown"
+                    && spec.chart_kind != "status_summary"
+                    && spec.chart_kind != "parity_overview"
+                {
                     push_diag(
                         &mut diags,
                         "error",
                         b.span.as_ref(),
                         format!(
-                            "Chart '{}' in doc '{}' uses unknown kind '{}' (expected 'preset_compare' or 'decision_breakdown')",
+                            "Chart '{}' in doc '{}' uses unknown kind '{}' (expected 'preset_compare', 'decision_breakdown', 'status_summary', or 'parity_overview')",
                             b.id, doc.id, spec.chart_kind
                         ),
                     );
                 }
-                if spec.source_graph.is_empty() || !graph_ids.contains(spec.source_graph.as_str()) {
-                    push_diag(
-                        &mut diags,
-                        "error",
-                        b.span.as_ref(),
-                        format!(
-                            "Chart '{}' in doc '{}' references unknown source graph '{}'",
-                            b.id, doc.id, spec.source_graph
-                        ),
-                    );
+                if spec.chart_kind == "parity_overview" {
+                    if spec.sources.is_empty() {
+                        push_diag(
+                            &mut diags,
+                            "error",
+                            b.span.as_ref(),
+                            format!(
+                                "Chart '{}' in doc '{}' with kind 'parity_overview' must specify non-empty 'sources: [...]'",
+                                b.id, doc.id
+                            ),
+                        );
+                    }
+                    for s in &spec.sources {
+                        let ok = match s.kind.as_str() {
+                            "table" => table_ids.contains(s.id.as_str()),
+                            "board" => board_ids.contains(s.id.as_str()),
+                            "graph" => graph_ids.contains(s.id.as_str()),
+                            _ => false,
+                        };
+                        if !ok {
+                            push_diag(
+                                &mut diags,
+                                "error",
+                                b.span.as_ref(),
+                                format!(
+                                    "Chart '{}' in doc '{}' references unknown {} source '{}'",
+                                    b.id, doc.id, s.kind, s.id
+                                ),
+                            );
+                        }
+                    }
+                } else {
+                    let src_ok = match spec.source_kind.as_str() {
+                        "table" => !spec.source_graph.is_empty() && table_ids.contains(spec.source_graph.as_str()),
+                        "board" => !spec.source_graph.is_empty() && board_ids.contains(spec.source_graph.as_str()),
+                        _ => !spec.source_graph.is_empty() && graph_ids.contains(spec.source_graph.as_str()),
+                    };
+                    if !src_ok {
+                        push_diag(
+                            &mut diags,
+                            "error",
+                            b.span.as_ref(),
+                            format!(
+                                "Chart '{}' in doc '{}' references unknown {} source '{}'",
+                                b.id, doc.id, spec.source_kind, spec.source_graph
+                            ),
+                        );
+                    }
                 }
                 if let Some(base) = &spec.baseline
                     && !preset_names.contains(base.as_str())
@@ -251,17 +416,19 @@ pub fn validate_workspace(ir: &mut WorkspaceIr) {
                         ),
                     );
                 }
-                for badge in &spec.stack_by {
-                    if !ir.meta.badges.contains_key(badge) {
-                        push_diag(
-                            &mut diags,
-                            "warning",
-                            b.span.as_ref(),
-                            format!(
-                                "Chart '{}' in doc '{}' references undefined badge '{}' in stack_by",
-                                b.id, doc.id, badge
-                            ),
-                        );
+                if spec.source_kind != "board" {
+                    for badge in &spec.stack_by {
+                        if !ir.meta.badges.contains_key(badge) {
+                            push_diag(
+                                &mut diags,
+                                "warning",
+                                b.span.as_ref(),
+                                format!(
+                                    "Chart '{}' in doc '{}' references undefined badge '{}' in stack_by",
+                                    b.id, doc.id, badge
+                                ),
+                            );
+                        }
                     }
                 }
             }
@@ -340,6 +507,156 @@ fn validate_ref(
             }
         }
     }
+}
+
+fn validate_media_ref(
+    m: &MediaRefIr,
+    span: Option<&SourceSpan>,
+    ir: &WorkspaceIr,
+    diags: &mut Vec<Diagnostic>,
+) {
+    let Some(mount_rel) = ir.meta.assets.get(&m.mount) else {
+        push_diag(
+            diags,
+            "error",
+            span,
+            format!(
+                "Media reference '@{}({}, \"{}\")' uses undeclared asset mount '{}' (declare 'asset {}: \"...\"' inside workspace {{ ... }})",
+                if m.kind == "audio" { "audio" } else { "img" },
+                m.mount,
+                m.path,
+                m.mount,
+                m.mount
+            ),
+        );
+        return;
+    };
+
+    if m.path.starts_with('/') || m.path.contains('\\') || m.path.split('/').any(|s| s == "..") {
+        push_diag(
+            diags,
+            "error",
+            span,
+            format!(
+                "Media reference path '{}' under mount '{}' must be a clean relative path without '..' or leading '/'",
+                m.path, m.mount
+            ),
+        );
+        return;
+    }
+
+    match media_mime_for_path(&m.path) {
+        None => {
+            push_diag(
+                diags,
+                "error",
+                span,
+                format!(
+                    "Media reference '{}' uses unsupported file extension (allowed: png, jpg, jpeg, webp, gif, svg, wav, mp3, ogg, m4a)",
+                    m.path
+                ),
+            );
+            return;
+        }
+        Some(mime) if !media_kind_matches_mime(&m.kind, mime) => {
+            push_diag(
+                diags,
+                "error",
+                span,
+                format!(
+                    "Media reference '{}' has MIME '{}' which does not match @{}()",
+                    m.path,
+                    mime,
+                    if m.kind == "audio" { "audio" } else { "img" }
+                ),
+            );
+            return;
+        }
+        _ => {}
+    }
+
+    if let Some([_, _, w, h]) = m.crop
+        && (w == 0 || h == 0)
+    {
+        push_diag(
+            diags,
+            "error",
+            span,
+            format!("Media '{}' crop width/height must be positive", m.path),
+        );
+    }
+    if let Some([_, cols, size]) = m.tile
+        && (cols == 0 || size == 0)
+    {
+        push_diag(
+            diags,
+            "error",
+            span,
+            format!("Media '{}' tile cols/size must be positive", m.path),
+        );
+    }
+    if let Some([_, _, w, h]) = m.grid
+        && (w == 0 || h == 0)
+    {
+        push_diag(
+            diags,
+            "error",
+            span,
+            format!("Media '{}' grid cell width/height must be positive", m.path),
+        );
+    }
+
+    #[cfg(feature = "fs")]
+    if !ir.workspace_dir.is_empty() {
+        let ws_dir = Path::new(&ir.workspace_dir);
+        if ws_dir.is_dir() {
+            let mount_root = ws_dir.join(mount_rel);
+            match std::fs::canonicalize(&mount_root) {
+                Err(_) => {
+                    push_diag(
+                        diags,
+                        "warning",
+                        span,
+                        format!(
+                            "Asset mount '{}' directory '{}' does not exist on disk",
+                            m.mount, mount_rel
+                        ),
+                    );
+                }
+                Ok(canon_mount) => {
+                    let candidate = canon_mount.join(&m.path);
+                    match std::fs::canonicalize(&candidate) {
+                        Err(_) => {
+                            push_diag(
+                                diags,
+                                "warning",
+                                span,
+                                format!(
+                                    "Media file '{}' was not found under asset mount '{}' ({})",
+                                    m.path, m.mount, mount_rel
+                                ),
+                            );
+                        }
+                        Ok(canon_target) => {
+                            if !canon_target.starts_with(&canon_mount) || !canon_target.is_file() {
+                                push_diag(
+                                    diags,
+                                    "error",
+                                    span,
+                                    format!(
+                                        "Media path '{}' escapes asset mount '{}' or is not a regular file",
+                                        m.path, m.mount
+                                    ),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    #[cfg(not(feature = "fs"))]
+    let _ = mount_rel;
 }
 
 fn push_diag(

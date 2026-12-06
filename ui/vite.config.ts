@@ -21,7 +21,7 @@ function excludeStandaloneRuntimePlugin(): Plugin {
     },
     load(id) {
       if (id === virtualId) {
-        return 'export const standaloneApi = {}; export function getStandaloneSourceInfo() { return null; } export function subscribeLocalWorkspaceEvents() { return () => {}; }';
+        return 'export const standaloneApi = {}; export function getStandaloneSourceInfo() { return null; } export function resolveStandaloneAssetUrl() { return null; } export function subscribeLocalWorkspaceEvents() { return () => {}; }';
       }
       return null;
     },

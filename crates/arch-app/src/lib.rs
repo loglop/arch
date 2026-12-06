@@ -1,10 +1,12 @@
 pub mod fs_browser;
 
-use arch_ir::{CommentTarget, DecisionValue, WorkspaceState};
+use arch_ir::{media_mime_for_path, CommentTarget, DecisionValue, RefTarget, WorkspaceState};
 use arch_runtime::{
-    add_comment, build_export_bundle, delete_comment, enrich_comments, export_markdown,
-    export_zip_bytes, load_registry, load_workspace_bundle, register_workspace, save_registry,
-    save_state, update_comment, ExportOptions, WorkspaceBundle,
+    add_comment, add_issue, build_export_bundle_with_issues, delete_comment, delete_issue,
+    effective_board_issues, enrich_comments, export_markdown_with_issues, export_zip_bytes,
+    load_registry, load_workspace_bundle, register_workspace, save_registry, save_state,
+    update_comment, update_issue, CreateIssueInput, ExportOptions, UpdateIssuePatch,
+    WorkspaceBundle,
 };
 use base64::Engine as _;
 use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
@@ -86,6 +88,50 @@ impl AppDispatcher {
         self.events_tx.subscribe()
     }
 
+    /// 安全解析并读取工作区声明的受控只读静态媒体资产（仅允许已声明的 `asset <mount>` + 白名单媒体扩展名）。
+    pub fn resolve_workspace_asset(
+        &self,
+        mount: &str,
+        rel_path: &str,
+    ) -> Result<(Vec<u8>, &'static str), (u16, String)> {
+        let Some(ws_dir) = self.current_dir() else {
+            return Err((400, "No active workspace".into()));
+        };
+        if mount.is_empty() || rel_path.is_empty() {
+            return Err((400, "Missing 'mount' or 'path' query parameter".into()));
+        }
+        if rel_path.starts_with('/')
+            || rel_path.contains('\\')
+            || rel_path.split('/').any(|s| s == "..")
+        {
+            return Err((403, "Invalid relative asset path".into()));
+        }
+        let Some(mime) = media_mime_for_path(rel_path) else {
+            return Err((403, format!("Unsupported media extension: {}", rel_path)));
+        };
+
+        let bundle = load_workspace_bundle(&ws_dir).map_err(|e| (500, e.to_string()))?;
+        let Some(mount_rel) = bundle.ir.meta.assets.get(mount) else {
+            return Err((404, format!("Undeclared asset mount '{}'", mount)));
+        };
+
+        let canon_mount = fs::canonicalize(ws_dir.join(mount_rel))
+            .map_err(|_| (404, format!("Asset mount '{}' directory not found", mount)))?;
+        let canon_target = fs::canonicalize(canon_mount.join(rel_path))
+            .map_err(|_| (404, format!("Asset '{}' not found in mount '{}'", rel_path, mount)))?;
+        if !canon_target.starts_with(&canon_mount) || !canon_target.is_file() {
+            return Err((403, "Asset path escapes mount boundary".into()));
+        }
+
+        let meta = fs::metadata(&canon_target).map_err(|e| (500, e.to_string()))?;
+        const MAX_ASSET_BYTES: u64 = 50 * 1024 * 1024;
+        if meta.len() > MAX_ASSET_BYTES {
+            return Err((413, "Asset exceeds 50 MiB streaming limit".into()));
+        }
+        let bytes = fs::read(&canon_target).map_err(|e| (500, e.to_string()))?;
+        Ok((bytes, mime))
+    }
+
     fn current_dir(&self) -> Option<PathBuf> {
         self.active_workspace.lock().ok().and_then(|g| g.clone())
     }
@@ -114,6 +160,7 @@ impl AppDispatcher {
                     s.ends_with(".arch")
                         || s.ends_with("state.json")
                         || s.ends_with("comments.json")
+                        || s.ends_with("issues.json")
                 });
                 if relevant {
                     let hash = arch_compiler::compile_workspace_dir(&watch_path)
@@ -326,6 +373,91 @@ impl AppDispatcher {
                     Err(e) => DispatchResponse::err(500, e.to_string()),
                 }
             }
+            ("GET", "/api/workspace/issues") => {
+                let Some(dir) = self.current_dir() else {
+                    return DispatchResponse::err(400, "No active workspace");
+                };
+                let board_filter = query_param(query, "board");
+                let only_open = query_param(query, "open").as_deref() == Some("true");
+                match load_workspace_bundle(&dir) {
+                    Ok(b) => {
+                        let mut list = Vec::new();
+                        for bd in &b.ir.boards {
+                            if let Some(ref bf) = board_filter
+                                && bd.id != *bf
+                            {
+                                continue;
+                            }
+                            for it in effective_board_issues(bd, &b.issues, &b.state.decisions) {
+                                if only_open {
+                                    let term = bd
+                                        .columns
+                                        .iter()
+                                        .find(|c| c.id == it.column)
+                                        .is_some_and(|c| c.terminal);
+                                    if term {
+                                        continue;
+                                    }
+                                }
+                                list.push(it);
+                            }
+                        }
+                        DispatchResponse::ok(json!({ "issues": list }))
+                    }
+                    Err(e) => DispatchResponse::err(500, e.to_string()),
+                }
+            }
+            ("POST", "/api/workspace/issues") => {
+                let Some(dir) = self.current_dir() else {
+                    return DispatchResponse::err(400, "No active workspace");
+                };
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct CreateIssueReq {
+                    board_id: String,
+                    title: String,
+                    #[serde(default)]
+                    column: Option<String>,
+                    #[serde(default)]
+                    priority: Option<String>,
+                    #[serde(default)]
+                    tags: Vec<String>,
+                    #[serde(default)]
+                    description: String,
+                    #[serde(default)]
+                    repro_steps: Option<String>,
+                    #[serde(default)]
+                    target: Option<RefTarget>,
+                    #[serde(default)]
+                    author: Option<String>,
+                }
+                let req: CreateIssueReq = match serde_json::from_value(body) {
+                    Ok(r) => r,
+                    Err(e) => return DispatchResponse::err(400, format!("Invalid issue: {}", e)),
+                };
+                if req.title.trim().is_empty() {
+                    return DispatchResponse::err(400, "Issue title cannot be empty");
+                }
+                let bundle = match load_workspace_bundle(&dir) {
+                    Ok(b) => b,
+                    Err(e) => return DispatchResponse::err(500, e.to_string()),
+                };
+                let input = CreateIssueInput {
+                    board_id: req.board_id,
+                    title: req.title.trim().to_string(),
+                    column: req.column,
+                    priority: req.priority,
+                    tags: req.tags,
+                    description: req.description.trim().to_string(),
+                    repro_steps: req.repro_steps.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
+                    target: req.target,
+                    author: req.author,
+                };
+                match add_issue(&dir, &bundle.ir, input) {
+                    Ok(entry) => DispatchResponse::ok(serde_json::to_value(entry).unwrap_or(Value::Null)),
+                    Err(e) => DispatchResponse::err(500, e.to_string()),
+                }
+            }
             ("GET", "/api/workspace/file") => {
                 let Some(dir) = self.current_dir() else {
                     return DispatchResponse::err(400, "No active workspace");
@@ -348,7 +480,12 @@ impl AppDispatcher {
                 };
                 match load_workspace_bundle(&dir) {
                     Ok(b) => {
-                        let md = export_markdown(&b.ir, &b.state.decisions, &b.comments);
+                        let md = export_markdown_with_issues(
+                            &b.ir,
+                            &b.state.decisions,
+                            &b.comments,
+                            &b.issues,
+                        );
                         DispatchResponse::ok(json!({
                             "filename": format!("{}.md", sanitize_filename(&b.ir.meta.title)),
                             "markdown": md,
@@ -385,7 +522,13 @@ impl AppDispatcher {
                             include_comments: true,
                             preset_name,
                         };
-                        let bundle = build_export_bundle(&b.ir, &decisions, &b.comments, &opts);
+                        let bundle = build_export_bundle_with_issues(
+                            &b.ir,
+                            &decisions,
+                            &b.comments,
+                            &b.issues,
+                            &opts,
+                        );
                         match export_zip_bytes(&bundle) {
                             Ok(bytes) => {
                                 let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
@@ -405,6 +548,77 @@ impl AppDispatcher {
                 }
             }
             _ => {
+                // Dynamic issue item routes: `/api/workspace/issues/{id}`
+                if let Some(iid) = norm.strip_prefix("/api/workspace/issues/") {
+                    let Some(dir) = self.current_dir() else {
+                        return DispatchResponse::err(400, "No active workspace");
+                    };
+                    match method {
+                        "PATCH" => {
+                            let bundle = match load_workspace_bundle(&dir) {
+                                Ok(b) => b,
+                                Err(e) => return DispatchResponse::err(500, e.to_string()),
+                            };
+                            let title = match body.get("title").and_then(|v| v.as_str()) {
+                                Some(raw) => {
+                                    let t = raw.trim();
+                                    if t.is_empty() {
+                                        return DispatchResponse::err(400, "Issue title cannot be empty");
+                                    }
+                                    Some(t.to_string())
+                                }
+                                None => None,
+                            };
+                            let column = body.get("column").and_then(|v| v.as_str()).map(str::to_string);
+                            let priority = body.get("priority").and_then(|v| v.as_str()).map(str::to_string);
+                            let tags = body.get("tags").and_then(|v| v.as_array()).map(|arr| {
+                                arr.iter()
+                                    .filter_map(|x| x.as_str().map(str::to_string))
+                                    .collect::<Vec<_>>()
+                            });
+                            let description = body.get("description").and_then(|v| v.as_str()).map(|s| s.trim().to_string());
+                            let repro_steps = body.get("reproSteps").map(|v| {
+                                v.as_str()
+                                    .map(|s| s.trim().to_string())
+                                    .filter(|s| !s.is_empty())
+                            });
+                            let target = body.get("target").map(|v| {
+                                if v.is_null() {
+                                    None
+                                } else {
+                                    serde_json::from_value::<RefTarget>(v.clone()).ok()
+                                }
+                            });
+                            let resolution = body.get("resolution").map(|v| {
+                                v.as_str()
+                                    .map(|s| s.trim().to_string())
+                                    .filter(|s| !s.is_empty())
+                            });
+                            let patch = UpdateIssuePatch {
+                                title,
+                                column,
+                                priority,
+                                tags,
+                                description,
+                                repro_steps,
+                                target,
+                                resolution,
+                                ..Default::default()
+                            };
+                            match update_issue(&dir, &bundle.ir, iid, patch) {
+                                Ok(Some(item)) => return DispatchResponse::ok(serde_json::to_value(item).unwrap_or(Value::Null)),
+                                Ok(None) => return DispatchResponse::err(404, "Issue not found"),
+                                Err(e) => return DispatchResponse::err(500, e.to_string()),
+                            }
+                        }
+                        "DELETE" => match delete_issue(&dir, iid) {
+                            Ok(true) => return DispatchResponse::ok(json!({ "deleted": true })),
+                            Ok(false) => return DispatchResponse::err(404, "Issue not found"),
+                            Err(e) => return DispatchResponse::err(500, e.to_string()),
+                        },
+                        _ => {}
+                    }
+                }
                 // Dynamic comment item routes: `/api/workspace/comments/{id}`
                 if let Some(cid) = norm.strip_prefix("/api/workspace/comments/") {
                     let Some(dir) = self.current_dir() else {

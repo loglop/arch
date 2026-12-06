@@ -61,10 +61,19 @@ pub fn render_timeline_svg(
         return None;
     }
 
+    let is_stages = tl.axis_kind == "stages" && !tl.stages.is_empty();
     let start_min = parse_minutes(&tl.axis_start);
     let end_min = parse_minutes(&tl.axis_end).max(start_min + 60.0);
     let span = end_min - start_min;
     let tick_step = parse_tick_minutes(tl.tick.as_deref());
+    let stage_count = tl.stages.len().max(1) as f64;
+    let stage_index = |name: &str| -> f64 {
+        tl.stages
+            .iter()
+            .position(|s| s == name)
+            .map(|i| i as f64)
+            .unwrap_or(0.0)
+    };
 
     let pad_x = 24.0;
     let label_col_w = 196.0;
@@ -111,21 +120,37 @@ pub fn render_timeline_svg(
         h = body_h + 24.0,
     ));
 
-    // Time ticks + vertical grid lines
-    let mut t = start_min;
-    while t <= end_min + 0.1 {
-        let ratio = ((t - start_min) / span).clamp(0.0, 1.0);
-        let x = track_x + ratio * track_w;
-        svg.push_str(&format!(
-            r##"<line x1="{x:.1}" y1="{y1:.1}" x2="{x:.1}" y2="{y2:.1}" stroke="#E2E8F0" stroke-width="1" stroke-dasharray="3 3" />
+    // Axis ticks + vertical grid lines
+    if is_stages {
+        for (idx, stage_lbl) in tl.stages.iter().enumerate() {
+            let x_left = track_x + (idx as f64 / stage_count) * track_w;
+            let x_center = track_x + ((idx as f64 + 0.5) / stage_count) * track_w;
+            svg.push_str(&format!(
+                r##"<line x1="{x_left:.1}" y1="{y1:.1}" x2="{x_left:.1}" y2="{y2:.1}" stroke="#E2E8F0" stroke-width="1" stroke-dasharray="3 3" />
+<text x="{x_center:.1}" y="{ty:.1}" font-size="10.5" fill="#475569" font-weight="600" text-anchor="middle" class="mono">{lbl}</text>
+"##,
+                y1 = axis_y,
+                y2 = axis_y + body_h,
+                ty = axis_y - 8.0,
+                lbl = escape_xml(stage_lbl),
+            ));
+        }
+    } else {
+        let mut t = start_min;
+        while t <= end_min + 0.1 {
+            let ratio = ((t - start_min) / span).clamp(0.0, 1.0);
+            let x = track_x + ratio * track_w;
+            svg.push_str(&format!(
+                r##"<line x1="{x:.1}" y1="{y1:.1}" x2="{x:.1}" y2="{y2:.1}" stroke="#E2E8F0" stroke-width="1" stroke-dasharray="3 3" />
 <text x="{x:.1}" y="{ty:.1}" font-size="10.5" fill="#64748B" text-anchor="middle" class="mono">{lbl}</text>
 "##,
-            y1 = axis_y,
-            y2 = axis_y + body_h,
-            ty = axis_y - 8.0,
-            lbl = format_minutes(t),
-        ));
-        t += tick_step;
+                y1 = axis_y,
+                y2 = axis_y + body_h,
+                ty = axis_y - 8.0,
+                lbl = format_minutes(t),
+            ));
+            t += tick_step;
+        }
     }
 
     // Horizontal axis border
@@ -160,19 +185,31 @@ pub fn render_timeline_svg(
 
         for (b_idx, bar) in bars.iter().enumerate() {
             let by = cur_y + lane_pad_y + (b_idx as f64) * (row_bar_h + row_gap);
-            let s_min = parse_minutes(&bar.start);
-            let e_min = parse_minutes(&bar.end);
-            let s_ratio = ((s_min - start_min) / span).clamp(0.0, 1.0);
-            let e_ratio = ((e_min - start_min) / span).clamp(0.0, 1.0);
+            let (s_ratio, e_ratio, is_point) = if is_stages {
+                let si = stage_index(&bar.start);
+                let ei = stage_index(&bar.end).max(si);
+                (
+                    (si / stage_count).clamp(0.0, 1.0),
+                    ((ei + 1.0) / stage_count).clamp(0.0, 1.0),
+                    false,
+                )
+            } else {
+                let s_min = parse_minutes(&bar.start);
+                let e_min = parse_minutes(&bar.end);
+                (
+                    ((s_min - start_min) / span).clamp(0.0, 1.0),
+                    ((e_min - start_min) / span).clamp(0.0, 1.0),
+                    (e_min - s_min).abs() < 1.0,
+                )
+            };
             let pal = bar
                 .badges
                 .first()
                 .map(|b| badge_palette(ir, b))
                 .unwrap_or_else(|| badge_palette(ir, ""));
 
-            let is_point = (e_min - s_min).abs() < 1.0;
             let time_suffix = if bar.tentative { " · 暂定" } else { "" };
-            let bar_label = if is_point {
+            let bar_label = if is_point || bar.start == bar.end {
                 format!("{} ({}{})", bar.title, bar.start, time_suffix)
             } else {
                 format!("{} ({}–{}{})", bar.title, bar.start, bar.end, time_suffix)
@@ -270,8 +307,12 @@ pub fn render_timeline_svg(
 
     // Milestones (vertical dashed lines + staggered badges)
     for (idx, ms) in active_ms.iter().enumerate() {
-        let m_min = parse_minutes(&ms.at);
-        let ratio = ((m_min - start_min) / span).clamp(0.0, 1.0);
+        let ratio = if is_stages {
+            ((stage_index(&ms.at) + 0.5) / stage_count).clamp(0.0, 1.0)
+        } else {
+            let m_min = parse_minutes(&ms.at);
+            ((m_min - start_min) / span).clamp(0.0, 1.0)
+        };
         let mx = track_x + ratio * track_w;
         let pal = ms
             .badges

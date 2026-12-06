@@ -2,10 +2,10 @@ use crate::lexer::TokenKind;
 use crate::parser::combine_when;
 use crate::parser_helpers::Parser;
 use arch_ir::{
-    ConditionExpr, DocBlockIr, DocChartSpec, DocIr, EntityFieldIr, EntityIr, ErIr, ErRelationIr,
-    MetricSpecIr, ParticipantIr, RefTarget, SequenceIr, SequenceStepIr, SourceSpan, TableIr,
-    TableRowIr, TimelineBarIr, TimelineIr, TimelineLaneIr, TimelineMilestoneIr, ViewIr, ViewPanelIr,
-    ViewTabRef,
+    BoardColumnIr, BoardIr, BoardSeedItemIr, ChartSourceRef, ConditionExpr, DocBlockIr,
+    DocChartSpec, DocIr, EntityFieldIr, EntityIr, ErIr, ErRelationIr, MetricSpecIr, ParticipantIr,
+    RefTarget, SequenceIr, SequenceStepIr, SourceSpan, TableIr, TableRowIr, TimelineBarIr,
+    TimelineIr, TimelineLaneIr, TimelineMilestoneIr, ViewIr, ViewPanelIr, ViewTabRef,
 };
 
 impl<'a> Parser<'a> {
@@ -357,6 +357,8 @@ impl<'a> Parser<'a> {
         let mut tl = TimelineIr {
             id,
             title,
+            axis_kind: "time".into(),
+            stages: Vec::new(),
             axis_start: "00:00".into(),
             axis_end: "24:00".into(),
             tick: Some("2h".into()),
@@ -380,8 +382,31 @@ impl<'a> Parser<'a> {
             }
             if self.eat_ident("axis") {
                 self.eat(&TokenKind::Colon);
-                let _ = self.expect_ident(); // e.g. `time`
-                if self.eat(&TokenKind::LParen) {
+                let axis_fn = self.expect_ident().unwrap_or_else(|| "time".into());
+                if axis_fn == "stages" || axis_fn == "milestones" {
+                    tl.axis_kind = "stages".into();
+                    tl.tick = None;
+                    if self.eat(&TokenKind::LParen) {
+                        if matches!(self.peek().kind, TokenKind::LBracket) {
+                            tl.stages = self.parse_string_or_ident_list();
+                        } else {
+                            while !matches!(self.peek().kind, TokenKind::RParen | TokenKind::Eof) {
+                                if let Some(s) = self.expect_ident_or_string() {
+                                    tl.stages.push(s);
+                                } else {
+                                    self.advance();
+                                }
+                                self.eat(&TokenKind::Comma);
+                            }
+                        }
+                        self.eat(&TokenKind::RParen);
+                    }
+                    if let (Some(first), Some(last)) = (tl.stages.first(), tl.stages.last()) {
+                        tl.axis_start = first.clone();
+                        tl.axis_end = last.clone();
+                    }
+                } else if self.eat(&TokenKind::LParen) {
+                    tl.axis_kind = "time".into();
                     if let Some(s) = self.expect_string() {
                         tl.axis_start = s;
                     }
@@ -761,7 +786,11 @@ impl<'a> Parser<'a> {
                 };
                 let mut spec = DocChartSpec {
                     chart_kind: "preset_compare".into(),
+                    source_kind: "graph".into(),
                     source_graph: String::new(),
+                    sources: Vec::new(),
+                    done_badges: Vec::new(),
+                    partial_badges: Vec::new(),
                     stack_by: Vec::new(),
                     baseline: None,
                     unit: None,
@@ -783,15 +812,70 @@ impl<'a> Parser<'a> {
                         match k.as_str() {
                             "source" => {
                                 if let Some(first) = self.expect_ident_or_string() {
-                                    if first == "graph" && self.eat(&TokenKind::LParen) {
-                                        if let Some(gid) = self.expect_ident_or_string() {
-                                            spec.source_graph = gid;
+                                    if matches!(first.as_str(), "graph" | "table" | "board")
+                                        && self.eat(&TokenKind::LParen)
+                                    {
+                                        spec.source_kind = first;
+                                        if let Some(sid) = self.expect_ident_or_string() {
+                                            spec.source_graph = sid;
                                         }
                                         self.expect(&TokenKind::RParen, "')'");
                                     } else {
+                                        spec.source_kind = "graph".into();
                                         spec.source_graph = first;
                                     }
                                 }
+                            }
+                            "sources" => {
+                                if self.expect(&TokenKind::LBracket, "'[' after sources") {
+                                    loop {
+                                        self.skip_newlines();
+                                        if self.eat(&TokenKind::RBracket)
+                                            || matches!(self.peek().kind, TokenKind::Eof)
+                                        {
+                                            break;
+                                        }
+                                        if let Some(first) = self.expect_ident_or_string() {
+                                            let (src_kind, src_id) = if matches!(
+                                                first.as_str(),
+                                                "graph" | "table" | "board"
+                                            ) && self.eat(&TokenKind::LParen)
+                                            {
+                                                let sid = self
+                                                    .expect_ident_or_string()
+                                                    .unwrap_or_default();
+                                                self.expect(&TokenKind::RParen, "')'");
+                                                (first, sid)
+                                            } else {
+                                                ("table".to_string(), first)
+                                            };
+                                            let label = if matches!(
+                                                self.peek().kind,
+                                                TokenKind::String(_)
+                                            ) {
+                                                self.expect_string()
+                                            } else {
+                                                None
+                                            };
+                                            if !src_id.is_empty() {
+                                                spec.sources.push(ChartSourceRef {
+                                                    kind: src_kind,
+                                                    id: src_id,
+                                                    label,
+                                                });
+                                            }
+                                        } else {
+                                            self.advance();
+                                        }
+                                        self.eat(&TokenKind::Comma);
+                                    }
+                                }
+                            }
+                            "done_badges" => {
+                                spec.done_badges = self.parse_string_or_ident_list();
+                            }
+                            "partial_badges" => {
+                                spec.partial_badges = self.parse_string_or_ident_list();
                             }
                             "kind" => {
                                 if let Some(v) = self.expect_ident_or_string() {
@@ -915,6 +999,223 @@ impl<'a> Parser<'a> {
             self.error_here(format!("Unexpected token in doc: {:?}", self.peek().kind));
             self.advance();
         }
+    }
+
+    // ========================================================================
+    // Interactive Kanban Board (`board`)
+    // ========================================================================
+    pub fn parse_board_block(&mut self) -> Option<BoardIr> {
+        let span = self.peek().span(&self.file);
+        let id = self.expect_ident()?;
+        let title = if matches!(self.peek().kind, TokenKind::String(_)) {
+            self.expect_string().unwrap_or_else(|| id.clone())
+        } else {
+            id.clone()
+        };
+        let mut board = BoardIr {
+            id,
+            title,
+            kind: "issue".into(),
+            prefix: "ISS".into(),
+            columns: Vec::new(),
+            priorities: vec!["P0".into(), "P1".into(), "P2".into(), "P3".into()],
+            tags: Vec::new(),
+            items: Vec::new(),
+            span: Some(span),
+        };
+        if !self.expect(&TokenKind::LBrace, "'{'") {
+            return Some(board);
+        }
+        loop {
+            self.skip_newlines();
+            if self.eat(&TokenKind::RBrace) || matches!(self.peek().kind, TokenKind::Eof) {
+                break;
+            }
+            if self.eat_ident("kind") {
+                self.eat(&TokenKind::Colon);
+                if let Some(k) = self.expect_ident_or_string() {
+                    board.kind = k;
+                }
+            } else if self.eat_ident("prefix") {
+                self.eat(&TokenKind::Colon);
+                if let Some(p) = self.expect_ident_or_string() {
+                    board.prefix = p;
+                }
+            } else if self.eat_ident("priorities") {
+                self.eat(&TokenKind::Colon);
+                let list = self.parse_string_or_ident_list();
+                if !list.is_empty() {
+                    board.priorities = list;
+                }
+            } else if self.eat_ident("tags") {
+                self.eat(&TokenKind::Colon);
+                board.tags = self.parse_string_or_ident_list();
+            } else if self.eat_ident("columns") {
+                if self.eat(&TokenKind::Colon) {
+                    let list = self.parse_string_or_ident_list();
+                    for col_id in list {
+                        let terminal = matches!(col_id.as_str(), "done" | "closed" | "resolved");
+                        board.columns.push(BoardColumnIr {
+                            title: col_id.clone(),
+                            id: col_id,
+                            color: if terminal { "green".into() } else { "slate".into() },
+                            terminal,
+                        });
+                    }
+                } else if self.expect(&TokenKind::LBrace, "'{' after columns") {
+                    loop {
+                        self.skip_newlines();
+                        if self.eat(&TokenKind::RBrace)
+                            || matches!(self.peek().kind, TokenKind::Eof)
+                        {
+                            break;
+                        }
+                        let Some(cid) = self.expect_ident() else {
+                            self.advance();
+                            continue;
+                        };
+                        let ctitle = if matches!(self.peek().kind, TokenKind::String(_)) {
+                            self.expect_string().unwrap_or_else(|| cid.clone())
+                        } else {
+                            cid.clone()
+                        };
+                        let mut color = "slate".to_string();
+                        let mut terminal = false;
+                        if self.eat(&TokenKind::LBrace) {
+                            loop {
+                                self.skip_newlines();
+                                if self.eat(&TokenKind::RBrace)
+                                    || matches!(self.peek().kind, TokenKind::Eof)
+                                {
+                                    break;
+                                }
+                                let Some(k) = self.expect_ident() else {
+                                    self.advance();
+                                    continue;
+                                };
+                                self.eat(&TokenKind::Colon);
+                                match k.as_str() {
+                                    "color" => {
+                                        if let Some(c) = self.expect_ident_or_string() {
+                                            color = c;
+                                        }
+                                    }
+                                    "terminal" => {
+                                        if let Some(v) = self.expect_ident_or_string() {
+                                            terminal = v == "true";
+                                        }
+                                    }
+                                    _ => {
+                                        let _ = self.parse_loose_json_value();
+                                    }
+                                }
+                                self.eat(&TokenKind::Comma);
+                            }
+                        }
+                        board.columns.push(BoardColumnIr {
+                            id: cid,
+                            title: ctitle,
+                            color,
+                            terminal,
+                        });
+                    }
+                }
+            } else if self.eat_ident("item") {
+                if let Some(item) = self.parse_board_seed_item(None) {
+                    board.items.push(item);
+                }
+            } else if self.eat_ident("when") {
+                if let Some(cond) = self.parse_when_header()
+                    && self.expect(&TokenKind::LBrace, "'{' after when")
+                {
+                    loop {
+                        self.skip_newlines();
+                        if self.eat(&TokenKind::RBrace)
+                            || matches!(self.peek().kind, TokenKind::Eof)
+                        {
+                            break;
+                        }
+                        if self.eat_ident("item") {
+                            if let Some(item) = self.parse_board_seed_item(Some(&cond)) {
+                                board.items.push(item);
+                            }
+                        } else {
+                            self.advance();
+                        }
+                    }
+                }
+            } else {
+                self.error_here(format!("Unexpected token in board: {:?}", self.peek().kind));
+                self.advance();
+            }
+        }
+        Some(board)
+    }
+
+    fn parse_board_seed_item(&mut self, active_when: Option<&ConditionExpr>) -> Option<BoardSeedItemIr> {
+        let span = self.peek().span(&self.file);
+        let id = self.expect_ident_or_string()?;
+        let title = if matches!(self.peek().kind, TokenKind::String(_)) {
+            self.expect_string().unwrap_or_else(|| id.clone())
+        } else {
+            id.clone()
+        };
+        let mut item = BoardSeedItemIr {
+            id,
+            title,
+            column: "open".into(),
+            priority: "P2".into(),
+            tags: Vec::new(),
+            description: String::new(),
+            repro_steps: None,
+            target: None,
+            when: active_when.cloned(),
+            span: Some(span),
+        };
+        if self.eat(&TokenKind::LBrace) {
+            loop {
+                self.skip_newlines();
+                if self.eat(&TokenKind::RBrace) || matches!(self.peek().kind, TokenKind::Eof) {
+                    break;
+                }
+                let Some(k) = self.expect_ident() else {
+                    self.advance();
+                    continue;
+                };
+                self.eat(&TokenKind::Colon);
+                match k.as_str() {
+                    "column" | "status" => {
+                        if let Some(v) = self.expect_ident_or_string() {
+                            item.column = v;
+                        }
+                    }
+                    "priority" | "severity" => {
+                        if let Some(v) = self.expect_ident_or_string() {
+                            item.priority = v;
+                        }
+                    }
+                    "tags" => {
+                        item.tags = self.parse_string_or_ident_list();
+                    }
+                    "description" | "note" => {
+                        if let Some(v) = self.expect_string() {
+                            item.description = v;
+                        }
+                    }
+                    "steps" | "repro" | "repro_steps" => {
+                        item.repro_steps = self.expect_string();
+                    }
+                    "link" | "target" | "ref" => {
+                        item.target = self.parse_ref_target();
+                    }
+                    _ => {
+                        let _ = self.parse_loose_json_value();
+                    }
+                }
+                self.eat(&TokenKind::Comma);
+            }
+        }
+        Some(item)
     }
 
     // ========================================================================

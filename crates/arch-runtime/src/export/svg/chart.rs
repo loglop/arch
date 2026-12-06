@@ -141,6 +141,198 @@ pub fn compute_doc_chart(
     spec: &DocChartSpec,
     decisions: &BTreeMap<String, DecisionValue>,
 ) -> Option<ComputedDocChart> {
+    if spec.chart_kind == "parity_overview" {
+        let unit = spec.unit.clone().unwrap_or_else(|| "项".into());
+        let done_set: Vec<&str> = if spec.done_badges.is_empty() {
+            vec!["已对齐", "已完成", "done", "复用"]
+        } else {
+            spec.done_badges.iter().map(|s| s.as_str()).collect()
+        };
+        let partial_set: Vec<&str> = if spec.partial_badges.is_empty() {
+            vec!["部分", "进行中", "微调", "partial"]
+        } else {
+            spec.partial_badges.iter().map(|s| s.as_str()).collect()
+        };
+        let stack_badges = vec!["已完成".to_string(), "进行中".to_string(), "待补齐".to_string()];
+        let mut rows = Vec::new();
+        for src in &spec.sources {
+            let (default_label, done, partial, pending) = match src.kind.as_str() {
+                "table" => {
+                    let Some(tb) = ir.tables.iter().find(|t| t.id == src.id) else {
+                        continue;
+                    };
+                    let mut d = 0usize;
+                    let mut p = 0usize;
+                    let mut r_rem = 0usize;
+                    for row in &tb.rows {
+                        if !row.when.as_ref().is_none_or(|w| w.evaluate(decisions)) {
+                            continue;
+                        }
+                        let is_done = done_set
+                            .iter()
+                            .any(|b| row.cells.iter().any(|c| c.contains(&format!("[{b}]"))));
+                        let is_part = !is_done
+                            && partial_set
+                                .iter()
+                                .any(|b| row.cells.iter().any(|c| c.contains(&format!("[{b}]"))));
+                        if is_done {
+                            d += 1;
+                        } else if is_part {
+                            p += 1;
+                        } else {
+                            r_rem += 1;
+                        }
+                    }
+                    (tb.title.clone(), d, p, r_rem)
+                }
+                "board" => {
+                    let Some(bd) = ir.boards.iter().find(|b| b.id == src.id) else {
+                        continue;
+                    };
+                    let term_cols: HashSet<&str> = bd
+                        .columns
+                        .iter()
+                        .filter(|c| c.terminal)
+                        .map(|c| c.id.as_str())
+                        .collect();
+                    let mut d = 0usize;
+                    let mut p = 0usize;
+                    let mut r_rem = 0usize;
+                    for it in &bd.items {
+                        if !it.when.as_ref().is_none_or(|w| w.evaluate(decisions)) {
+                            continue;
+                        }
+                        if term_cols.contains(it.column.as_str()) {
+                            d += 1;
+                        } else if it.column == "in_progress" || it.column == "verify" {
+                            p += 1;
+                        } else {
+                            r_rem += 1;
+                        }
+                    }
+                    (bd.title.clone(), d, p, r_rem)
+                }
+                _ => continue,
+            };
+            let total = done + partial + pending;
+            let pct = (done * 100).checked_div(total).unwrap_or(0);
+            let label = format!(
+                "{} ({}/{} · {}%)",
+                src.label.as_deref().unwrap_or(&default_label),
+                done,
+                total,
+                pct
+            );
+            rows.push(ChartRow {
+                label,
+                group_label: None,
+                is_current: false,
+                total_weight: total as i32,
+                total_nodes: total,
+                delta_vs_baseline: None,
+                is_baseline: false,
+                segments: vec![
+                    ChartSegment {
+                        badge: "已完成".into(),
+                        count: done,
+                        weight: done as i32,
+                    },
+                    ChartSegment {
+                        badge: "进行中".into(),
+                        count: partial,
+                        weight: partial as i32,
+                    },
+                    ChartSegment {
+                        badge: "待补齐".into(),
+                        count: pending,
+                        weight: pending as i32,
+                    },
+                ],
+            });
+        }
+        return Some(ComputedDocChart {
+            stack_badges,
+            unit,
+            rows,
+        });
+    }
+
+    if spec.chart_kind == "status_summary" {
+        let unit = spec.unit.clone().unwrap_or_else(|| "项".into());
+        let mut rows: Vec<ChartRow> = Vec::new();
+        let mut stack_badges: Vec<String> = Vec::new();
+
+        if spec.source_kind == "table" {
+            let table = ir.tables.iter().find(|t| t.id == spec.source_graph)?;
+            let badges: Vec<String> = if !spec.stack_by.is_empty() {
+                spec.stack_by.clone()
+            } else {
+                ir.meta.badges.keys().cloned().collect()
+            };
+            stack_badges = badges.clone();
+            for badge in &badges {
+                let token = format!("[{badge}]");
+                let count = table
+                    .rows
+                    .iter()
+                    .filter(|r| r.when.as_ref().is_none_or(|w| w.evaluate(decisions)))
+                    .filter(|r| r.cells.iter().any(|c| c.contains(&token)))
+                    .count();
+                rows.push(ChartRow {
+                    label: badge.clone(),
+                    group_label: None,
+                    is_current: false,
+                    total_weight: count as i32,
+                    total_nodes: count,
+                    delta_vs_baseline: None,
+                    is_baseline: false,
+                    segments: vec![ChartSegment {
+                        badge: badge.clone(),
+                        count,
+                        weight: count as i32,
+                    }],
+                });
+            }
+            return Some(ComputedDocChart {
+                stack_badges,
+                unit,
+                rows,
+            });
+        }
+
+        if spec.source_kind == "board" {
+            let board = ir.boards.iter().find(|b| b.id == spec.source_graph)?;
+            for col in &board.columns {
+                stack_badges.push(col.title.clone());
+                let count = board
+                    .items
+                    .iter()
+                    .filter(|it| it.when.as_ref().is_none_or(|w| w.evaluate(decisions)))
+                    .filter(|it| it.column == col.id)
+                    .count();
+                rows.push(ChartRow {
+                    label: col.title.clone(),
+                    group_label: None,
+                    is_current: false,
+                    total_weight: count as i32,
+                    total_nodes: count,
+                    delta_vs_baseline: None,
+                    is_baseline: false,
+                    segments: vec![ChartSegment {
+                        badge: col.title.clone(),
+                        count,
+                        weight: count as i32,
+                    }],
+                });
+            }
+            return Some(ComputedDocChart {
+                stack_badges,
+                unit,
+                rows,
+            });
+        }
+    }
+
     let graph = ir.graphs.iter().find(|g| g.id == spec.source_graph)?;
     let stack_badges = resolve_stack_badges(ir, spec);
     let unit = spec.unit.clone().unwrap_or_else(|| "分".into());

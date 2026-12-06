@@ -40,6 +40,7 @@ import {
 } from '../lib/eval';
 import { computeNodeBacklinks, formatTableRowPreview } from '../lib/backlinks';
 import { formatMessage, useI18n, type Locale } from '../lib/i18n';
+import { MediaRefPreview } from './InlineMedia';
 import { RefLinkChip } from './RefLinkChip';
 
 export type DrawerMode = 'comments' | 'inspect';
@@ -830,6 +831,17 @@ export function InspectorDrawer({
                               </span>
                             );
                           })}
+                        </div>
+                      )}
+
+                      {(selectedNode.media || selectedNode.audio) && (
+                        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-slate-200/80 bg-slate-50/75 p-2.5">
+                          {selectedNode.media && (
+                            <MediaRefPreview media={selectedNode.media} compact={false} />
+                          )}
+                          {selectedNode.audio && (
+                            <MediaRefPreview media={selectedNode.audio} compact={false} />
+                          )}
                         </div>
                       )}
 

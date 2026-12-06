@@ -4,16 +4,20 @@ import { BarChart } from 'echarts/charts';
 import { GridComponent, TooltipComponent } from 'echarts/components';
 import { SVGRenderer } from 'echarts/renderers';
 import type { ECElementEvent, ECharts, EChartsCoreOption } from 'echarts/core';
-import { ChartBarHorizontal, ChatCircleDots, CursorClick, WarningCircle } from '@phosphor-icons/react';
+import { ArrowSquareOut, ChartBarHorizontal, ChatCircleDots, CursorClick, WarningCircle } from '@phosphor-icons/react';
 import type {
   CommentTarget,
   DecisionValue,
   DocBlockIr,
   DocChartSpec,
   GraphIr,
+  IssueEntry,
   PresetDef,
+  RefTarget,
   WorkspaceIr,
 } from '../types/arch';
+import { mergeBoardIssues } from './BoardView';
+import { useTheme } from '../lib/theme';
 import {
   badgeStyle,
   collectExprDecisions,
@@ -374,9 +378,11 @@ export function DocChartBlock({
   block,
   ir,
   decisions,
+  issues = [],
   active,
   selected,
   commentCount = 0,
+  onJumpRef,
   onSelectTarget,
   onInspectTarget,
   onChangeDecision,
@@ -386,16 +392,150 @@ export function DocChartBlock({
   block: DocBlockIr;
   ir: WorkspaceIr;
   decisions: Record<string, DecisionValue>;
+  issues?: IssueEntry[];
   active: boolean;
   selected: boolean;
   commentCount?: number;
+  onJumpRef?: (ref: RefTarget) => void;
   onSelectTarget: (t: CommentTarget | null) => void;
   onInspectTarget: (t: CommentTarget) => void;
   onChangeDecision: (id: string, value: DecisionValue) => void;
   onApplyPreset: (preset: PresetDef) => void;
 }) {
   const { locale, t } = useI18n();
+  const { resolvedTheme } = useTheme();
+  const isDark = resolvedTheme === 'dark';
   const spec = block.chart;
+
+  const parityOverviewData = useMemo(() => {
+    if (!spec || spec.chartKind !== 'parity_overview' || !spec.sources?.length) return null;
+    const unit = spec.unit ?? '项';
+    const doneBadges = spec.doneBadges?.length
+      ? spec.doneBadges
+      : ['已对齐', '已完成', 'done', '复用'];
+    const partialBadges = spec.partialBadges?.length
+      ? spec.partialBadges
+      : ['部分', '进行中', '微调', 'partial'];
+
+    const rows: {
+      id: string;
+      kind: string;
+      label: string;
+      done: number;
+      partial: number;
+      pending: number;
+      total: number;
+      pct: number;
+    }[] = [];
+
+    for (const src of spec.sources) {
+      if (src.kind === 'table') {
+        const tb = ir.tables.find((x) => x.id === src.id);
+        if (!tb) continue;
+        let done = 0;
+        let partial = 0;
+        let pending = 0;
+        for (const r of tb.rows) {
+          if (!evalCondition(r.when, decisions)) continue;
+          const isDone = doneBadges.some((b) => r.cells.some((c) => c.includes(`[${b}]`)));
+          const isPartial =
+            !isDone && partialBadges.some((b) => r.cells.some((c) => c.includes(`[${b}]`)));
+          if (isDone) done += 1;
+          else if (isPartial) partial += 1;
+          else pending += 1;
+        }
+        const total = done + partial + pending;
+        rows.push({
+          id: src.id,
+          kind: 'table',
+          label: src.label || tb.title,
+          done,
+          partial,
+          pending,
+          total,
+          pct: total > 0 ? Math.round((done / total) * 100) : 0,
+        });
+      } else if (src.kind === 'board') {
+        const bd = (ir.boards ?? []).find((x) => x.id === src.id);
+        if (!bd) continue;
+        const termCols = new Set(bd.columns.filter((c) => c.terminal).map((c) => c.id));
+        const merged = mergeBoardIssues(bd, issues, decisions).items;
+        let done = 0;
+        let partial = 0;
+        let pending = 0;
+        for (const it of merged) {
+          if (termCols.has(it.column)) done += 1;
+          else if (it.column === 'in_progress' || it.column === 'verify') partial += 1;
+          else pending += 1;
+        }
+        const total = done + partial + pending;
+        rows.push({
+          id: src.id,
+          kind: 'board',
+          label: src.label || bd.title,
+          done,
+          partial,
+          pending,
+          total,
+          pct: total > 0 ? Math.round((done / total) * 100) : 0,
+        });
+      }
+    }
+
+    const totalDone = rows.reduce((s, r) => s + r.done, 0);
+    const totalPartial = rows.reduce((s, r) => s + r.partial, 0);
+    const totalAll = rows.reduce((s, r) => s + r.total, 0);
+    const overallPct = totalAll > 0 ? Math.round((totalDone / totalAll) * 100) : 0;
+    return { unit, rows, totalDone, totalPartial, totalAll, overallPct };
+  }, [spec, ir, decisions, issues]);
+
+  const statusSummaryData = useMemo(() => {
+    if (!spec || spec.chartKind !== 'status_summary') return null;
+    const unit = spec.unit ?? '项';
+    const items: { label: string; count: number; color: string }[] = [];
+    const colorMap: Record<string, string> = {
+      red: '#E11D48',
+      crimson: '#DC2626',
+      amber: '#D97706',
+      blue: '#2563EB',
+      cyan: '#0891B2',
+      purple: '#7C3AED',
+      green: '#059669',
+      slate: '#64748B',
+    };
+
+    if (spec.sourceKind === 'table') {
+      const table = ir.tables.find((tb) => tb.id === spec.sourceGraph);
+      if (!table) return null;
+      const activeRows = table.rows.filter((r) => evalCondition(r.when, decisions));
+      const badges = spec.stackBy.length > 0 ? spec.stackBy : Object.keys(ir.meta.badges);
+      for (const b of badges) {
+        const token = `[${b}]`;
+        const count = activeRows.filter((r) => r.cells.some((c) => c.includes(token))).length;
+        const st = badgeStyle(b, ir);
+        items.push({ label: b, count, color: st.dot });
+      }
+      return { unit, total: activeRows.length, items };
+    }
+
+    if (spec.sourceKind === 'board') {
+      const board = (ir.boards ?? []).find((bd) => bd.id === spec.sourceGraph);
+      if (!board) return null;
+      const merged = mergeBoardIssues(board, issues, decisions).items;
+      for (const col of board.columns) {
+        const count = merged.filter((it) => it.column === col.id).length;
+        items.push({
+          label: col.title,
+          count,
+          color: colorMap[col.color] ?? '#64748B',
+        });
+      }
+      return { unit, total: merged.length, items };
+    }
+
+    return null;
+  }, [spec, ir, decisions, issues]);
+
   const graph = useMemo(
     () => (spec ? ir.graphs.find((g) => g.id === spec.sourceGraph) ?? null : null),
     [ir.graphs, spec]
@@ -446,9 +586,15 @@ export function DocChartBlock({
       data: displayRows.map((r) => ({
         value: axisMax,
         itemStyle: {
-          color: r.isCurrent ? 'rgba(37, 99, 235, 0.08)' : 'rgba(226, 232, 240, 0.45)',
+          color: r.isCurrent
+            ? isDark
+              ? 'rgba(59, 130, 246, 0.22)'
+              : 'rgba(37, 99, 235, 0.08)'
+            : isDark
+              ? 'rgba(51, 65, 85, 0.55)'
+              : 'rgba(226, 232, 240, 0.45)',
           borderRadius: 5,
-          borderColor: r.isCurrent ? 'rgba(59, 130, 246, 0.35)' : 'transparent',
+          borderColor: r.isCurrent ? 'rgba(59, 130, 246, 0.45)' : 'transparent',
           borderWidth: r.isCurrent ? 1 : 0,
         },
       })),
@@ -524,14 +670,14 @@ export function DocChartBlock({
           return topBadges ? `${base} {meta|${topBadges}}` : base;
         },
         rich: {
-          scoreCur: { color: '#1D4ED8', fontSize: 11, fontWeight: 700 },
-          score: { color: '#334155', fontSize: 11, fontWeight: 600 },
-          zeroCur: { color: '#047857', fontSize: 11, fontWeight: 700 },
-          zero: { color: '#059669', fontSize: 10.5, fontWeight: 500 },
+          scoreCur: { color: isDark ? '#93C5FD' : '#1D4ED8', fontSize: 11, fontWeight: 700 },
+          score: { color: isDark ? '#CBD5E1' : '#334155', fontSize: 11, fontWeight: 600 },
+          zeroCur: { color: isDark ? '#6EE7B7' : '#047857', fontSize: 11, fontWeight: 700 },
+          zero: { color: isDark ? '#34D399' : '#059669', fontSize: 10.5, fontWeight: 500 },
           base: {
-            color: '#047857',
-            backgroundColor: '#ECFDF5',
-            borderColor: '#A7F3D0',
+            color: isDark ? '#6EE7B7' : '#047857',
+            backgroundColor: isDark ? 'rgba(16, 185, 129, 0.18)' : '#ECFDF5',
+            borderColor: isDark ? 'rgba(52, 211, 153, 0.4)' : '#A7F3D0',
             borderWidth: 1,
             borderRadius: 4,
             padding: [1, 4],
@@ -539,9 +685,9 @@ export function DocChartBlock({
             fontWeight: 600,
           },
           plus: {
-            color: '#B91C1C',
-            backgroundColor: '#FEF2F2',
-            borderColor: '#FECACA',
+            color: isDark ? '#FCA5A5' : '#B91C1C',
+            backgroundColor: isDark ? 'rgba(239, 68, 68, 0.18)' : '#FEF2F2',
+            borderColor: isDark ? 'rgba(248, 113, 113, 0.4)' : '#FECACA',
             borderWidth: 1,
             borderRadius: 4,
             padding: [1, 4],
@@ -549,14 +695,14 @@ export function DocChartBlock({
             fontWeight: 600,
           },
           minus: {
-            color: '#047857',
-            backgroundColor: '#ECFDF5',
+            color: isDark ? '#6EE7B7' : '#047857',
+            backgroundColor: isDark ? 'rgba(16, 185, 129, 0.18)' : '#ECFDF5',
             borderRadius: 4,
             padding: [1, 4],
             fontSize: 10,
             fontWeight: 600,
           },
-          meta: { color: '#64748B', fontSize: 10.5, fontWeight: 500 },
+          meta: { color: isDark ? '#94A3B8' : '#64748B', fontSize: 10.5, fontWeight: 500 },
         },
       },
       data: displayRows.map(() => 0),
@@ -652,12 +798,18 @@ export function DocChartBlock({
         axisTick: { show: false },
         splitLine: {
           show: spec?.chartKind === 'decision_breakdown',
-          lineStyle: { color: '#F1F5F9', type: 'dashed' },
+          lineStyle: { color: isDark ? '#1E293B' : '#F1F5F9', type: 'dashed' },
         },
         data: displayRows.map((r) => ({
           value: r.shortLabel,
           textStyle: {
-            color: r.isCurrent ? '#1D4ED8' : '#334155',
+            color: r.isCurrent
+              ? isDark
+                ? '#93C5FD'
+                : '#1D4ED8'
+              : isDark
+                ? '#CBD5E1'
+                : '#334155',
             fontWeight: r.isCurrent ? 700 : 500,
             fontSize: 11.5,
           },
@@ -672,7 +824,7 @@ export function DocChartBlock({
       },
       series,
     };
-  }, [displayRows, ir, spec?.chartKind, stackBadges, t, unit, weightedBadges]);
+  }, [displayRows, ir, isDark, spec?.chartKind, stackBadges, t, unit, weightedBadges]);
 
   const currentRow = useMemo(() => rows.find((r) => r.isCurrent) ?? null, [rows]);
 
@@ -685,6 +837,153 @@ export function DocChartBlock({
       onChangeDecision(row.action.decisionId, row.action.value);
     }
   };
+
+  if (spec?.chartKind === 'parity_overview' && parityOverviewData) {
+    return (
+      <div
+        data-block-id={block.id}
+        onClick={() => onSelectTarget({ kind: 'doc_block', doc: docId, blockId: block.id })}
+        onDoubleClick={() => onInspectTarget({ kind: 'doc_block', doc: docId, blockId: block.id })}
+        className={[
+          'relative rounded-xl border border-slate-200 bg-white p-4 shadow-2xs transition-colors duration-150',
+          active ? '' : 'opacity-35 border-dashed',
+          selected ? 'ring-2 ring-blue-600' : 'hover:border-slate-300',
+        ].join(' ')}
+      >
+        <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
+          <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900">
+            <ChartBarHorizontal size={15} weight="duotone" className="text-blue-600" aria-hidden="true" />
+            <span>{block.title ?? block.id}</span>
+          </div>
+          <div className="flex items-center gap-2 text-[11px] tabular-nums">
+            <span className="inline-flex items-center gap-1 text-emerald-700 font-medium">
+              <span className="h-2 w-2 rounded-full bg-emerald-500" aria-hidden="true" />
+              已完成 {parityOverviewData.totalDone}
+            </span>
+            {parityOverviewData.totalPartial > 0 && (
+              <span className="inline-flex items-center gap-1 text-amber-700 font-medium">
+                <span className="h-2 w-2 rounded-full bg-amber-500" aria-hidden="true" />
+                部分 {parityOverviewData.totalPartial}
+              </span>
+            )}
+            <span className="rounded-full bg-blue-50 px-2 py-0.5 font-semibold text-blue-700">
+              总计 {parityOverviewData.totalDone}/{parityOverviewData.totalAll} {parityOverviewData.unit} ({parityOverviewData.overallPct}%)
+            </span>
+          </div>
+        </div>
+        <div className="space-y-3">
+          {parityOverviewData.rows.map((row) => {
+            const doneW = row.total > 0 ? (row.done / row.total) * 100 : 0;
+            const partW = row.total > 0 ? (row.partial / row.total) * 100 : 0;
+            return (
+              <div
+                key={`${row.kind}:${row.id}`}
+                onClick={(ev) => {
+                  if (!onJumpRef) return;
+                  ev.stopPropagation();
+                  onJumpRef({ diagram: row.id, element: null });
+                }}
+                className={[
+                  'group space-y-1.5 rounded-lg p-1.5 -mx-1.5 transition-colors',
+                  onJumpRef ? 'hover:bg-slate-50 cursor-pointer' : '',
+                ].join(' ')}
+              >
+                <div className="flex items-center justify-between gap-2 text-[12px]">
+                  <span className="flex min-w-0 items-center gap-1.5 font-medium text-slate-800">
+                    <span className="truncate">{row.label}</span>
+                    {onJumpRef && (
+                      <ArrowSquareOut
+                        size={12}
+                        className="shrink-0 text-slate-400 opacity-0 transition-opacity group-hover:opacity-100"
+                        aria-hidden="true"
+                      />
+                    )}
+                  </span>
+                  <span className="shrink-0 font-semibold text-slate-700 tabular-nums">
+                    {row.done} / {row.total} {parityOverviewData.unit}
+                    {row.partial > 0 && (
+                      <span className="ml-1.5 font-normal text-amber-600">(+{row.partial} 部分)</span>
+                    )}
+                    <span className="ml-1.5 font-normal text-slate-400">{row.pct}%</span>
+                  </span>
+                </div>
+                <div className="flex h-2.5 w-full overflow-hidden rounded-full bg-slate-100">
+                  {doneW > 0 && (
+                    <div
+                      className="h-full bg-emerald-500 transition-all duration-300"
+                      style={{ width: `${doneW}%` }}
+                    />
+                  )}
+                  {partW > 0 && (
+                    <div
+                      className="h-full bg-amber-400 transition-all duration-300"
+                      style={{ width: `${partW}%` }}
+                    />
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    );
+  }
+
+  if (spec?.chartKind === 'status_summary' && statusSummaryData) {
+    const maxVal = Math.max(1, ...statusSummaryData.items.map((it) => it.count));
+    return (
+      <div
+        data-block-id={block.id}
+        onClick={() => onSelectTarget({ kind: 'doc_block', doc: docId, blockId: block.id })}
+        onDoubleClick={() => onInspectTarget({ kind: 'doc_block', doc: docId, blockId: block.id })}
+        className={[
+          'relative rounded-xl border border-slate-200 bg-white p-3.5 shadow-2xs transition-colors duration-150 cursor-pointer',
+          active ? '' : 'opacity-35 border-dashed',
+          selected ? 'ring-2 ring-blue-600' : 'hover:border-slate-300',
+        ].join(' ')}
+      >
+        <div className="mb-3 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-800">
+            <ChartBarHorizontal size={15} className="text-blue-600" aria-hidden="true" />
+            <span>{block.title ?? block.id}</span>
+          </div>
+          <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600 tabular-nums">
+            合计 {statusSummaryData.total} {statusSummaryData.unit}
+          </span>
+        </div>
+        <div className="space-y-2.5">
+          {statusSummaryData.items.map((row) => {
+            const pct = statusSummaryData.total > 0 ? Math.round((row.count / statusSummaryData.total) * 100) : 0;
+            const barWidth = Math.max(row.count > 0 ? 4 : 0, Math.round((row.count / maxVal) * 100));
+            return (
+              <div key={row.label} className="space-y-1">
+                <div className="flex items-center justify-between text-[11.5px]">
+                  <span className="flex items-center gap-1.5 font-medium text-slate-700">
+                    <span
+                      className="h-2.5 w-2.5 rounded-full shrink-0"
+                      style={{ backgroundColor: row.color }}
+                      aria-hidden="true"
+                    />
+                    {row.label}
+                  </span>
+                  <span className="font-semibold text-slate-700 tabular-nums">
+                    {row.count} {statusSummaryData.unit}
+                    <span className="ml-1.5 font-normal text-slate-400">({pct}%)</span>
+                  </span>
+                </div>
+                <div className="h-2 w-full overflow-hidden rounded-full bg-slate-100">
+                  <div
+                    className="h-full rounded-full transition-all duration-300"
+                    style={{ width: `${barWidth}%`, backgroundColor: row.color }}
+                  />
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    );
+  }
 
   if (!spec || !graph) {
     return (

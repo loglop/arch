@@ -5,6 +5,21 @@ All notable changes to **Arch** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.2] - 2026-12-06
+
+### Added
+- **Interactive `board` view & issue tracking (`.arch/issues.json`)**: Added the `board` diagram type with custom columns, priorities, tags, seed items, drag-and-drop column transitions, inline issue creation/editing, multiline resolution editor, and live `.arch/issues.json` persistence across Desktop, Server, CLI, and Browser WASM (File System Access API).
+- **Stage-based timelines & summary/parity charts**: Added `axis: stages([...])` support for milestone/phase roadmaps in `timeline` views, plus `status_summary` (for tables and boards) and cross-source `parity_overview` charts in `doc` views with static SVG and Markdown export support.
+- **Controlled media mounts & inline `@img` / `@audio` previews**: Added `asset <mount>: "./path"` workspace declarations with path-traversal validation, `@img(mount, path, crop/tile/grid/scale)` sprite/image slicing with lightbox preview, `@audio(mount, path)` inline player, offline ZIP media packaging, and zero-backend Data/Blob URL resolution in Browser WASM mode.
+- **Dark theme & table workflow upgrades**: Added light/dark theme toggle with full dark-surface styling across canvases, diagrams, and drawers, plus table badge filtering and one-click issue creation from table rows.
+- **Expanded Agent CLI query, stats & batch loop**: Added `arch issues` (`list` / `get` / `add` / `update` / `delete` with multi-condition filters, sorting, paging, `--stats`, and validated batch updates), `arch query` for `.arch` table row filtering/aggregation (`--where`, `--status`, `--stats`, `--select`), multi-condition `arch comments` filtering, and comment reopening via `arch reopen` / `arch resolve --reopen`.
+
+### Changed
+- **Updated showcase & dependencies**: Expanded `examples/order-platform-showcase/` (and the Browser WASM built-in showcase) with `04-roadmap-board.arch` and `assets/service-icons.svg` demonstrating stage roadmaps, interactive boards, parity charts, and inline media crops; updated compatible Rust dependencies in `Cargo.lock`.
+
+### Fixed
+- **WASM parity & clean `wasm32` build**: Wired `IssuesStore` into `arch-wasm` Markdown/ZIP exports and gated `parse_inline_media_refs` under `#[cfg(feature = "fs")]` to eliminate `wasm32` unused-import warnings.
+
 ## [0.1.1] - 2026-12-04
 
 ### Added

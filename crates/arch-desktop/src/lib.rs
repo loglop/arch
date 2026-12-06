@@ -175,6 +175,7 @@ pub fn run_desktop(
 
     let mut web_context = WebContext::new(None);
     let ipc_dispatcher = dispatcher.clone();
+    let asset_dispatcher = dispatcher.clone();
     let ipc_rt = rt_handle.clone();
     let ipc_proxy = proxy.clone();
 
@@ -183,7 +184,27 @@ pub fn run_desktop(
         .with_initialization_script(BRIDGE_INIT_SCRIPT)
         .with_initialization_script(DESKTOP_HARDENING_SCRIPT)
         .with_custom_protocol("app".into(), move |_id, request| {
-            let path = request.uri().path();
+            let uri = request.uri();
+            let path = uri.path();
+            if path == "/api/workspace/asset" {
+                let query = uri.query().unwrap_or("");
+                let mount = desktop_query_param(query, "mount").unwrap_or_default();
+                let rel = desktop_query_param(query, "path").unwrap_or_default();
+                return match asset_dispatcher.resolve_workspace_asset(&mount, &rel) {
+                    Ok((bytes, mime)) => HttpResponse::builder()
+                        .status(200)
+                        .header("Content-Type", mime)
+                        .header("Accept-Ranges", "bytes")
+                        .header("Access-Control-Allow-Origin", "*")
+                        .body(Cow::Owned(bytes))
+                        .unwrap(),
+                    Err((status, msg)) => HttpResponse::builder()
+                        .status(status)
+                        .header("Content-Type", "text/plain; charset=utf-8")
+                        .body(Cow::Owned(msg.into_bytes()))
+                        .unwrap(),
+                };
+            }
             if let Some((bytes, mime)) = get_web_asset(path) {
                 HttpResponse::builder()
                     .status(200)
@@ -365,6 +386,47 @@ pub fn run_desktop(
             _ => {}
         }
     });
+}
+
+fn desktop_query_param(query: &str, key: &str) -> Option<String> {
+    for pair in query.split('&') {
+        let (k, v) = pair.split_once('=')?;
+        if k == key {
+            return Some(percent_decode_lossy(v));
+        }
+    }
+    None
+}
+
+fn percent_decode_lossy(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'+' {
+            out.push(b' ');
+            i += 1;
+        } else if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2]))
+        {
+            out.push((hi << 4) | lo);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
 }
 
 #[cfg(target_os = "macos")]

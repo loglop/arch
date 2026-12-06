@@ -340,6 +340,16 @@ timeline daily_schedule "生产跑批时间轴 (00:00 - 24:00)" {
 
   milestone M_CUT "关键时间窗" at "14:00" [卡点]
 }
+
+// 亦支持离散里程碑/阶段轴（用于版本路线图与迭代进度）：
+timeline release_roadmap "版本迭代路线图" {
+  axis: stages(["M1", "M2", "M3", "M4", "M5"])
+  lane core "引擎底座" {
+    bar R1 "核心底盘" ["M1" .. "M2"] [复用]
+    bar R2 "能力扩展" ["M3" .. "M5"] [新开发] { tentative: true }
+  }
+  milestone MS_CUR "当前基线" at "M3" [微调]
+}
 ```"#,
     },
     DslTopic {
@@ -440,11 +450,55 @@ doc arch_notes "核心判断与风险提示" {
 ```
 
 - **分栏布局**：支持 `row(cols: "1fr 1fr", gap: 12) { ... }`（别名 `grid(...)`），可任意编排 `chart` / `callout` / `markdown` / `when` 子块。
-- **动态工量对比图 (`chart`)**：直接从目标图谱与 `badge.weight` 实时推演（单一真相源），支持：
-  - `preset_compare`：横向对比全部 `preset` 与当前自定义选择的总工量，点击柱条一键切换预设；
-  - `decision_breakdown`：逐个决策拆解各选项自身带来的改动工量，点击任意选项条（含零开发项）直接切换分支；
+- **动态图表 (`chart`)**：支持四类单一真相源图表：
+  - `preset_compare`（数据源 `graph(...)`）：横向对比全部 `preset` 与当前自定义选择的总工量，点击柱条一键切换预设；
+  - `decision_breakdown`（数据源 `graph(...)`）：逐个决策拆解各选项自身带来的改动工量，点击任意选项条直接切换分支；
+  - `status_summary`（数据源 `table(...)` 或 `board(...)`）：实时统计表格各状态徽章或看板各列条目数量与占比；
+  - `parity_overview`（多源聚合 `sources: [table(id) "标签", board(id) "标签"]`）：跨多张清单与看板聚合完成率（`done_badges` / `partial_badges`），点击行直接跳转至对应表格或看板；
   - 静态导出时自动生成独立 SVG 与 GFM 对照表。
+- **受控静态媒体与裁切 (`@img` / `@audio`)**：
+  - 先在 `workspace { ... }` 中声明受控只读挂载目录：`asset media: "../assets/static"`（服务端与桌面端强制 canonicalize 防越权，并限制静态图片/音频扩展名白名单）；
+  - 在 `table` 单元格、`doc` 正文或 `graph` 节点属性（`media:` / `audio:`）中直接引用：
+    - `@img(media, "sheets/atlas.png", crop: [0, 0, 32, 32], scale: 2, pixelated: true)`（或 `tile: [index, cols, size]`、`grid: [col, row, w, h]`）；
+    - `@audio(media, "audio/sample.wav", label: "提示音")`（支持原生 Range 拖动与内联播放）。
+- **主题切换**：支持 `workspace { theme: light | dark }` 默认值与顶栏「浅色 / 暗色 / 跟随系统」即时切换。
 - 除 `callout info|warn|tip "标题" { """...""" }` 外，也可直接写 `markdown { """...""" }` 输出纯 Markdown 章节。"#,
+    },
+    DslTopic {
+        id: "board",
+        aliases: &["kanban", "issues", "bugs", "tracker"],
+        title: "board 可录入交互式看板（Bug / 任务 / 议题）",
+        summary: "声明多列看板与优先级/标签体系，配合 .arch/issues.json 支持 UI 直接录入、拖拽流转与 CLI 闭环",
+        body: r#"# board 交互式看板语法
+
+```arch
+board defect_board "缺陷与问题看板" {
+  kind: bug                        // issue（默认）| bug | task
+  prefix: "BUG"                    // 新建条目自动编号前缀（如 BUG-001）
+  priorities: [P0, P1, P2, P3]
+  tags: [核心链路, 数据模型, UI, 性能]
+
+  columns {
+    open        "待处理" { color: red }
+    in_progress "修复中" { color: amber }
+    verify      "待验证" { color: blue }
+    done        "已关闭" { color: green, terminal: true }
+  }
+
+  // 可选：在 .arch 中声明基线/种子条目；在 UI 或 CLI 新增/编辑/移动的条目均实时持久化到 .arch/issues.json
+  item BUG-001 "示例缺陷条目" {
+    column: open
+    priority: P1
+    tags: [核心链路]
+    note: "现象与上下文说明"
+    steps: "1. 触发条件 2. 复现操作"
+    link: @checkout_flow#N_ORD
+  }
+}
+```
+
+- **动态录入与侧车持久化**：用户在 Studio 看板界面点击「录入 Bug / 新建条目」或拖拽卡片切列时，变更会原子写入 `<workspace>/.arch/issues.json`，无需手动修改 `.arch` 源码；修改种子条目会自动在侧车生成覆盖记录。
+- **指标联动**：在 `view.metrics` 中可用 `count(defect_board.items where open == true)`、`count(defect_board.items where column == open)` 或 `count(defect_board.items where priority == P0)` 实时统计。"#,
     },
     DslTopic {
         id: "view",
@@ -459,10 +513,11 @@ view meeting_main "评审会主控屏" {
   mode: ghost                  // ghost（对比态，显示所有分支）| clean（终态，仅显选中分支）
 
   metrics {
-    // 支持目标：<graph>.active_nodes | decisions | <table_id>.active_rows
+    // 支持目标：<graph>.active_nodes | decisions | <table_id>.active_rows | <board_id>.items
     "激活新开发项" = count(checkout_flow.active_nodes where badge == 新开发)
     "微调复用项"   = count(checkout_flow.active_nodes where badge == 微调)
     "待确认议题"   = count(decisions where status == pending)
+    "未关闭缺陷"   = count(defect_board.items where open == true)
   }
 
   layout: grid(cols: "3fr 2fr", rows: "1fr", gap: 12) {
@@ -472,13 +527,13 @@ view meeting_main "评审会主控屏" {
     }
     panel table(scope_choices) {
       at: [1, 2]
-      tabs: [doc(arch_notes)]
+      tabs: [doc(arch_notes), board(defect_board)]
     }
   }
 }
 ```
 
-- `panel` 与 `tabs` 支持的视图类型：`graph(...)`、`sequence(...)`、`er(...)`、`timeline(...)`、`table(...)`、`doc(...)`。"#,
+- `panel` 与 `tabs` 支持的视图类型：`graph(...)`、`sequence(...)`、`er(...)`、`timeline(...)`、`table(...)`、`doc(...)`、`board(...)`。"#,
     },
     DslTopic {
         id: "workflow",
@@ -496,11 +551,21 @@ view meeting_main "评审会主控屏" {
    - `arch check <dir> --json`
    - 确认输出中 `"ok": true` 且 `"diagnostics": []`（零 error、零 warning；若存在 `choice` 漏分支或跨图悬空引用会精确指出文件与行列号）。
 
-3. **消费人工评审评论（精准定位源码行号）**
-   - `arch comments <dir> --open --json`
-   - 每条评论返回 `entry.id`、`entry.body`、`entry.target`、`entry.activeDecisions` 以及精确的 `sourceSpan { file, line, col }`。
-   - 按 `sourceSpan` 修改 `.arch` 并通过 `arch check <dir> --json` 后，标记评论已解决：
-   - `arch resolve <dir> <comment-id> --note "已拆分为独立 choice 分支节点"`
+3. **消费人工评审评论、看板任务与表格检索（低 token 精准查询）**
+   - 评审评论：
+     - `arch comments <dir> --open --diagram <id> -q <kw> --limit 20 --json`（支持 `--open`/`--resolved`/`--diagram`/`--target`/`-q`/`--offset`/`--limit`/`--count`）
+     - 解评与重开：`arch resolve <dir> <comment-id> --note "..."` / `arch reopen <dir> <comment-id>`（或 `arch resolve --reopen`）
+   - 看板缺陷/任务：
+     - `arch issues list <dir> --open --compact --json`：条件查询并精简 JSON（支持逗号多值 `--board`/`--column`/`--exclude-column`/`--priority`/`--tag` + `--tag-all`、`-q`、`--ref`、`--author`、`--since`、`--closed`、`--sort priority|updated|created|column|id`、`--desc`、`--offset`/`--limit`、`--count`）
+     - `arch issues get <dir> <id> --json`：按 ID 直查单卡完整详情（含 `description`/`reproSteps`/`resolution`/`target`）
+     - `arch issues stats <dir> [--board <id>] --json`：按看板/列/优先级汇总卡数分布
+     - `arch issues add <dir> --board defect_board --title "..." --priority P1 --tags ui`：录入新条目（校验目标列合法性）
+     - `arch issues update <dir> <id1> [id2...] --column verify --add-tag map --resolution "已修复"`：批量/单卡更新（支持逗号多 ID、列名校验、`--board`/`--add-tag`/`--remove-tag`/`--ref`/`--clear-ref`/`--clear-resolution`）
+     - `arch issues move <dir> <column> <id1> [id2...] [--resolution "..."]`：快捷批量改状态列
+     - `arch issues delete <dir> <id>`：删除侧车动态条目
+   - `.arch` 表格内容条件检索：
+     - `arch query <dir> --list-tables`：列出全部表格 ID、列头与有效行数
+     - `arch query <dir> --table <id> --status 缺失,部分 --where 分类~地宫 --select "ROM ID,名称与标识,状态" --limit 20 --json`（支持重复 `-w/--where <col>=<val>|<col>!=<val>|<col>~<substr>`、`--id`、`-q`、`--sort`/`--desc`、`--offset`/`--limit`、`--count`、`--stats <col>`、`--all-branches`）
 
 4. **导出当前/指定预设终态文档、离线项目包或 IR**
    - `arch export <dir> --format zip -o ./arch-export.zip`（一键导出离线 ZIP 包：按左侧大纲目录组织的标准 Markdown 文件树 + 静态 SVG 矢量图 + 双击即开的零依赖 `index.html` 壳 + 全部待处理/已解决评论；可加 `--no-svg` 回退纯标准 Markdown）。
@@ -578,6 +643,7 @@ mod tests {
             "sequence",
             "table",
             "doc",
+            "board",
             "view",
             "workflow",
         ];
@@ -592,12 +658,14 @@ mod tests {
         assert!(full.contains("choice <decision"));
         assert!(full.contains("arch check"));
         assert!(full.contains("arch comments"));
+        assert!(full.contains("arch issues"));
     }
 
     #[test]
     fn matches_aliases_and_substrings() {
         assert_eq!(find_topic("branch").unwrap().id, "choice");
         assert_eq!(find_topic("gantt").unwrap().id, "timeline");
+        assert_eq!(find_topic("kanban").unwrap().id, "board");
         assert_eq!(find_topic("agent").unwrap().id, "workflow");
     }
 }

@@ -34,6 +34,7 @@ import type {
 } from '../types/arch';
 import { badgeStyle, collectExprDecisions, evalCondition } from '../lib/eval';
 import { useI18n } from '../lib/i18n';
+import { useTheme } from '../lib/theme';
 import { ArchEdge, type ArchEdgeRoutingData } from './ArchEdge';
 import { ContextualBranchBar } from './CanvasDecisionControls';
 
@@ -566,6 +567,8 @@ function ErCanvasInner({
   onToggleRenderMode,
 }: ErCanvasProps) {
   const { t } = useI18n();
+  const { resolvedTheme } = useTheme();
+  const isDark = resolvedTheme === 'dark';
   const { fitView, setCenter } = useReactFlow();
   const [compactMode, setCompactMode] = useState(true);
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
@@ -920,13 +923,20 @@ function ErCanvasInner({
             maxZoom={2}
             proOptions={{ hideAttribution: true }}
           >
-            <Background variant={BackgroundVariant.Dots} gap={20} size={1} color="#D5DBE5" />
+            <Background
+              variant={BackgroundVariant.Dots}
+              gap={20}
+              size={1}
+              color={isDark ? '#334155' : '#D5DBE5'}
+            />
             <Controls showInteractive={false} />
             <MiniMap
               pannable
               zoomable
-              nodeColor={(n) => (focusEntityIds.has(n.id) ? '#2563EB' : '#94A3B8')}
-              maskColor="rgba(241, 245, 249, 0.72)"
+              nodeColor={(n) =>
+                focusEntityIds.has(n.id) ? '#3B82F6' : isDark ? '#475569' : '#94A3B8'
+              }
+              maskColor={isDark ? 'rgba(11, 17, 32, 0.72)' : 'rgba(241, 245, 249, 0.72)'}
               style={{ width: 132, height: 88 }}
               className="!hidden sm:!block !border !border-slate-200 !rounded-lg !shadow-xs"
             />

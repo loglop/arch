@@ -10,7 +10,7 @@
 
 - **Live Browser Studio (Zero Backend / WASM)**: [https://arch.loglop.app](https://arch.loglop.app)
 - **Product Homepage**: [https://arch.loglop.org](https://arch.loglop.org)
-- **Releases**: [GitHub Releases (`v0.1.1`)](https://github.com/loglop/arch/releases) · [Changelog](./CHANGELOG.md)
+- **Releases**: [GitHub Releases (`v0.1.2`)](https://github.com/loglop/arch/releases) · [Changelog](./CHANGELOG.md)
 
 ---
 
@@ -21,7 +21,7 @@ Traditional diagram tools freeze one static snapshot per drawing. During real ar
 Arch treats architecture as a **stateful single source of truth**:
 
 - **Branch-as-Node (`choice`)**: Mutually exclusive alternatives are declared as explicit canvas nodes inside `choice <decision> { option <val> { ... } }`. Compare every candidate branch side-by-side in `ghost` mode or collapse to the chosen path in `clean` mode.
-- **6 Linked View Types**: Author `graph`, `sequence`, `er`, `timeline`, `table`, and `doc` (with reactive `chart` effort comparisons) in modular `.arch` files, cross-referenced via `@diagram#element` with static compiler checks.
+- **7 Linked View Types**: Author `graph`, `sequence`, `er`, `timeline` (time & `stages` axes), `table`, `board` (interactive issue tracking), and `doc` (with reactive `chart` / `status_summary` / `parity_overview` and inline `@img` / `@audio` previews) in modular `.arch` files, cross-referenced via `@diagram#element` with static compiler checks.
 - **Zero-Dependency Offline Exports**: Export the decided state as a structured GitHub Flavored Markdown tree, static SVGs (with automatic pure-GFM fallback), and a double-click offline `index.html` reader inside a single ZIP.
 - **Agent-Native Review Loop**: Review comments persist in `.arch/comments.json` with exact `file:line:col` spans so AI coding agents can read feedback, edit `.arch` files, validate with `arch check --json`, and resolve comments without external tooling.
 
@@ -34,7 +34,7 @@ Arch treats architecture as a **stateful single source of truth**:
 | **1. Serverless Browser Studio (WASM)** | [https://arch.loglop.app](https://arch.loglop.app) | Runs `arch-wasm` entirely in browser memory (zero uploads, zero browser storage cache). Explore the built-in showcase, drag-and-drop or open local `.arch` folders directly (full read/write on Chromium; read-only with `comments.json` load/drop/export on Safari & Firefox). |
 | **2. Native Desktop WebView GUI** | `arch` or `arch gui ./my-arch` | Zero-port native desktop window (macOS & Windows) backed by Rust + WebView with live filesystem watching. |
 | **3. Self-Contained HTTP / SSE Server** | `arch serve --host 127.0.0.1 --port 4180 --workspace ./my-arch` | Single binary with embedded web assets, SSE hot reload, built-in folder browser, and `--unix-socket` (or `ARCH_UNIX_SOCKET`) support for reverse proxies. |
-| **4. Agent & CI CLI** | `arch dsl`, `arch check`, `arch comments`, `arch resolve`, `arch export`, `arch init` | Self-documented CLI with JSON output for CI gates and AI agent loops. |
+| **4. Agent & CI CLI** | `arch dsl`, `arch check`, `arch comments`, `arch resolve`, `arch reopen`, `arch issues`, `arch query`, `arch export`, `arch init` | Self-documented CLI with JSON output, multi-condition filters/stats, and validated batch updates for CI gates and AI agent loops. |
 
 ---
 
@@ -82,15 +82,15 @@ Run `arch dsl --list` or `arch dsl <topic>` (e.g. `arch dsl choice`, `arch dsl l
 
 ## Install
 
-### Download Prebuilt Releases (`v0.1.1`)
+### Download Prebuilt Releases (`v0.1.2`)
 
-Download the archive for your platform from [GitHub Releases](https://github.com/loglop/arch/releases/tag/v0.1.1) and verify with `SHA256SUMS.txt`:
+Download the archive for your platform from [GitHub Releases](https://github.com/loglop/arch/releases/tag/v0.1.2) and verify with `SHA256SUMS.txt`:
 
-- **macOS (Apple Silicon)**: `arch-v0.1.1-aarch64-apple-darwin.tar.gz` (Desktop GUI + Server + CLI)
-- **macOS (Intel)**: `arch-v0.1.1-x86_64-apple-darwin.tar.gz` (Desktop GUI + Server + CLI)
-- **Windows (x64)**: `arch-v0.1.1-x86_64-pc-windows-msvc.zip` (WebView2 GUI + Server + CLI)
-- **Linux (x64 static musl)**: `arch-v0.1.1-x86_64-unknown-linux-musl.tar.gz` (Headless Server + CLI)
-- **Self-Hosted Static Web Bundle**: `arch-v0.1.1-web-standalone.tar.gz` (Serverless WASM Studio)
+- **macOS (Apple Silicon)**: `arch-v0.1.2-aarch64-apple-darwin.tar.gz` (Desktop GUI + Server + CLI)
+- **macOS (Intel)**: `arch-v0.1.2-x86_64-apple-darwin.tar.gz` (Desktop GUI + Server + CLI)
+- **Windows (x64)**: `arch-v0.1.2-x86_64-pc-windows-msvc.zip` (WebView2 GUI + Server + CLI)
+- **Linux (x64 static musl)**: `arch-v0.1.2-x86_64-unknown-linux-musl.tar.gz` (Headless Server + CLI)
+- **Self-Hosted Static Web Bundle**: `arch-v0.1.2-web-standalone.tar.gz` (Serverless WASM Studio)
 
 ### Build from Source
 
@@ -149,8 +149,8 @@ arch export ./my-spec --format zip -o ./architecture-export.zip
 - `crates/arch-assets` — `rust-embed` static web asset loader
 - `crates/arch-app` — Transport-agnostic API dispatcher, filesystem watcher, and read-only folder browser
 - `crates/arch-desktop` — Zero-port native WebView desktop shell (`tao` + `wry`)
-- `crates/arch-cli` — Unified `arch` binary (`gui`, `serve`, `dsl`, `check`, `comments`, `resolve`, `export`, `init`)
-- `ui/` — React + TypeScript + Vite Studio frontend with bilingual EN/ZH auto-detection
+- `crates/arch-cli` — Unified `arch` binary (`gui`, `serve`, `dsl`, `check`, `comments`, `resolve`, `reopen`, `issues`, `query`, `export`, `init`)
+- `ui/` — React + TypeScript + Vite Studio frontend with bilingual EN/ZH auto-detection and light/dark themes
 
 ---
 

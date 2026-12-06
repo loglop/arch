@@ -5,7 +5,10 @@ import type {
   DecisionValue,
   DiscoveredWorkspace,
   FsListResponse,
+  IssueEntry,
+  IssuesStore,
   RecentWorkspace,
+  RefTarget,
   ServerCapabilities,
   WorkspaceBundle,
   WorkspaceIr,
@@ -14,6 +17,7 @@ import type {
 import { enforceConfirmedDecisions, evalCondition } from './eval';
 import { translate } from './i18n';
 import {
+  SHOWCASE_ASSETS,
   SHOWCASE_FILES,
   SHOWCASE_WORKSPACE_NAME,
   SHOWCASE_WORKSPACE_PATH,
@@ -22,12 +26,18 @@ import {
 interface ArchWasmModule {
   default: () => Promise<unknown>;
   compile_workspace_json: (workspace_name: string, files_json: string) => string;
-  export_markdown_json: (ir_json: string, state_json: string, comments_json: string) => string;
+  export_markdown_json: (
+    ir_json: string,
+    state_json: string,
+    comments_json: string,
+    issues_json?: string
+  ) => string;
   export_zip_json: (
     ir_json: string,
     state_json: string,
     comments_json: string,
-    opts_json: string
+    opts_json: string,
+    issues_json?: string
   ) => string;
   scaffold_starter_files_json: (title: string) => string;
 }
@@ -108,9 +118,29 @@ interface ActiveWorkspaceSession {
   handle: FsaDirectoryHandle | null;
   files: [string, string][];
   mtimes: Map<string, number>;
-  sidecarMtimes: { state: number; comments: number };
+  sidecarMtimes: { state: number; comments: number; issues: number };
+  assetUrls: Map<string, string>;
+  blobUrls: string[];
   bundle: WorkspaceBundle;
 }
+
+const SUPPORTED_MEDIA_EXTS = new Set([
+  '.png',
+  '.jpg',
+  '.jpeg',
+  '.webp',
+  '.gif',
+  '.svg',
+  '.bmp',
+  '.mp3',
+  '.wav',
+  '.ogg',
+  '.m4a',
+  '.flac',
+  '.aac',
+  '.opus',
+]);
+const MAX_ASSET_SCAN_DEPTH = 6;
 
 const IGNORED_DIRS = new Set([
   '.git',
@@ -178,6 +208,148 @@ export function getStandaloneSourceInfo(): StandaloneSourceInfo | null {
     name: activeSession.name,
     writable: activeSession.writable,
   };
+}
+
+function isSupportedMediaFile(name: string): boolean {
+  const dot = name.lastIndexOf('.');
+  if (dot < 0) return false;
+  return SUPPORTED_MEDIA_EXTS.has(name.slice(dot).toLowerCase());
+}
+
+function normalizeAssetRelPath(raw: string): string | null {
+  const cleaned = raw.replace(/\\/g, '/').trim().replace(/^\/+/, '');
+  const parts: string[] = [];
+  for (const seg of cleaned.split('/')) {
+    if (!seg || seg === '.') continue;
+    if (seg === '..') return null;
+    parts.push(seg);
+  }
+  return parts.length > 0 ? parts.join('/') : null;
+}
+
+function normalizeMountPrefix(raw: string): string | null {
+  const cleaned = raw.replace(/\\/g, '/').trim();
+  if (!cleaned || cleaned === '.' || cleaned === './') return '';
+  const parts: string[] = [];
+  for (const seg of cleaned.split('/')) {
+    if (!seg || seg === '.') continue;
+    if (seg === '..') return null;
+    parts.push(seg);
+  }
+  return parts.join('/');
+}
+
+function setActiveSession(next: ActiveWorkspaceSession): void {
+  const prev = activeSession;
+  activeSession = next;
+  if (prev && prev.blobUrls.length > 0) {
+    for (const url of prev.blobUrls) {
+      try {
+        URL.revokeObjectURL(url);
+      } catch {
+        // 忽略重复释放
+      }
+    }
+  }
+}
+
+export function resolveStandaloneAssetUrl(mount: string, relPath: string): string | null {
+  if (!activeSession) return null;
+  const norm = normalizeAssetRelPath(relPath);
+  if (!norm) return null;
+  return activeSession.assetUrls.get(`${mount}\0${norm}`) ?? null;
+}
+
+function buildBuiltinAssetUrls(ir: WorkspaceIr): { assetUrls: Map<string, string>; blobUrls: string[] } {
+  const assetUrls = new Map<string, string>();
+  const mounts = ir.meta.assets ?? {};
+  for (const [mount, mountRel] of Object.entries(mounts)) {
+    const prefix = normalizeMountPrefix(mountRel);
+    if (prefix === null) continue;
+    for (const [assetPath, dataUrl] of Object.entries(SHOWCASE_ASSETS)) {
+      if (prefix === '') {
+        assetUrls.set(`${mount}\0${assetPath}`, dataUrl);
+      } else if (assetPath.startsWith(`${prefix}/`)) {
+        assetUrls.set(`${mount}\0${assetPath.slice(prefix.length + 1)}`, dataUrl);
+      }
+    }
+  }
+  return { assetUrls, blobUrls: [] };
+}
+
+async function scanFsaAssetSubdir(
+  dirHandle: FsaDirectoryHandle,
+  mount: string,
+  prefix: string,
+  depth: number,
+  assetUrls: Map<string, string>,
+  blobUrls: string[]
+): Promise<void> {
+  if (depth > MAX_ASSET_SCAN_DEPTH) return;
+  for await (const [name, handle] of dirHandle.entries()) {
+    if (handle.kind === 'directory') {
+      if (IGNORED_DIRS.has(name) || name.startsWith('.')) continue;
+      const nextPrefix = prefix ? `${prefix}/${name}` : name;
+      await scanFsaAssetSubdir(handle, mount, nextPrefix, depth + 1, assetUrls, blobUrls);
+    } else if (handle.kind === 'file' && isSupportedMediaFile(name)) {
+      const rel = prefix ? `${prefix}/${name}` : name;
+      const file = await handle.getFile();
+      const url = URL.createObjectURL(file);
+      blobUrls.push(url);
+      assetUrls.set(`${mount}\0${rel}`, url);
+    }
+  }
+}
+
+async function buildFsaAssetUrls(
+  rootHandle: FsaDirectoryHandle,
+  ir: WorkspaceIr
+): Promise<{ assetUrls: Map<string, string>; blobUrls: string[] }> {
+  const assetUrls = new Map<string, string>();
+  const blobUrls: string[] = [];
+  const mounts = ir.meta.assets ?? {};
+  for (const [mount, mountRel] of Object.entries(mounts)) {
+    const prefix = normalizeMountPrefix(mountRel);
+    if (prefix === null) continue;
+    try {
+      let dir = rootHandle;
+      if (prefix) {
+        for (const seg of prefix.split('/')) {
+          dir = await dir.getDirectoryHandle(seg, { create: false });
+        }
+      }
+      await scanFsaAssetSubdir(dir, mount, '', 0, assetUrls, blobUrls);
+    } catch {
+      // 挂载目录不存在或不可访问时跳过，由前端渲染降级占位
+    }
+  }
+  return { assetUrls, blobUrls };
+}
+
+function buildFileMapAssetUrls(
+  mediaFiles: Map<string, File>,
+  ir: WorkspaceIr
+): { assetUrls: Map<string, string>; blobUrls: string[] } {
+  const assetUrls = new Map<string, string>();
+  const blobUrls: string[] = [];
+  const mounts = ir.meta.assets ?? {};
+  for (const [mount, mountRel] of Object.entries(mounts)) {
+    const prefix = normalizeMountPrefix(mountRel);
+    if (prefix === null) continue;
+    for (const [relPath, file] of mediaFiles.entries()) {
+      let innerRel: string | null = null;
+      if (prefix === '') {
+        innerRel = relPath;
+      } else if (relPath.startsWith(`${prefix}/`)) {
+        innerRel = relPath.slice(prefix.length + 1);
+      }
+      if (!innerRel) continue;
+      const url = URL.createObjectURL(file);
+      blobUrls.push(url);
+      assetUrls.set(`${mount}\0${innerRel}`, url);
+    }
+  }
+  return { assetUrls, blobUrls };
 }
 
 async function ensureWasm(): Promise<ArchWasmModule> {
@@ -296,6 +468,13 @@ function normalizeComments(raw: Partial<CommentsStore> | null): CommentsStore {
           target: normalizeCommentTarget(c.target),
         }))
       : [],
+  };
+}
+
+function normalizeIssues(raw: Partial<IssuesStore> | null): IssuesStore {
+  return {
+    schemaVersion: raw?.schemaVersion ?? 1,
+    issues: Array.isArray(raw?.issues) ? raw.issues : [],
   };
 }
 
@@ -514,11 +693,13 @@ async function checkForFsaChanges(): Promise<boolean> {
     const latestMtimes = await scanFsaMtimesOnly(handle);
     const stateMtime = await getFsaSidecarMtime(handle, 'state.json');
     const commentsMtime = await getFsaSidecarMtime(handle, 'comments.json');
+    const issuesMtime = await getFsaSidecarMtime(handle, 'issues.json');
 
     const changed =
       mapsDiffer(latestMtimes, activeSession.mtimes) ||
       stateMtime !== activeSession.sidecarMtimes.state ||
-      commentsMtime !== activeSession.sidecarMtimes.comments;
+      commentsMtime !== activeSession.sidecarMtimes.comments ||
+      issuesMtime !== activeSession.sidecarMtimes.issues;
 
     if (!changed) return false;
 
@@ -527,20 +708,30 @@ async function checkForFsaChanges(): Promise<boolean> {
     const ir = await compileFiles(handle.name, scanned.files);
     const stateRes = await readFsaSidecar<WorkspaceState>(handle, 'state.json');
     const commentsRes = await readFsaSidecar<CommentsStore>(handle, 'comments.json');
+    const issuesRes = await readFsaSidecar<IssuesStore>(handle, 'issues.json');
     const fallbackState = stateRes.data ?? activeSession.bundle.state;
     const fallbackComments = commentsRes.data ?? activeSession.bundle.comments;
+    const fallbackIssues = issuesRes.data ?? activeSession.bundle.issues ?? null;
 
     const state = normalizeStateForIr(ir, fallbackState);
     const comments = normalizeComments(fallbackComments);
+    const issues = normalizeIssues(fallbackIssues);
     const metrics = computeAllViewMetrics(ir, state.decisions);
+    const assets = await buildFsaAssetUrls(handle, ir);
 
-    activeSession = {
+    setActiveSession({
       ...activeSession,
       files: scanned.files,
       mtimes: scanned.mtimes,
-      sidecarMtimes: { state: stateRes.mtime, comments: commentsRes.mtime },
-      bundle: { ir, state, comments, metrics },
-    };
+      sidecarMtimes: {
+        state: stateRes.mtime,
+        comments: commentsRes.mtime,
+        issues: issuesRes.mtime,
+      },
+      assetUrls: assets.assetUrls,
+      blobUrls: assets.blobUrls,
+      bundle: { ir, state, comments, issues, metrics },
+    });
     emitUpdate();
     return true;
   } catch {
@@ -569,10 +760,12 @@ async function openBuiltInShowcase(): Promise<WorkspaceBundle> {
   const ir = await compileFiles(SHOWCASE_WORKSPACE_NAME, SHOWCASE_FILES);
   const state = normalizeStateForIr(ir, null);
   const comments = normalizeComments(null);
+  const issues = normalizeIssues(null);
   const metrics = computeAllViewMetrics(ir, state.decisions);
-  const bundle: WorkspaceBundle = { ir, state, comments, metrics };
+  const assets = buildBuiltinAssetUrls(ir);
+  const bundle: WorkspaceBundle = { ir, state, comments, issues, metrics };
 
-  activeSession = {
+  setActiveSession({
     mode: 'builtin',
     workspaceKey: SHOWCASE_WORKSPACE_PATH,
     name: SHOWCASE_WORKSPACE_NAME,
@@ -580,9 +773,11 @@ async function openBuiltInShowcase(): Promise<WorkspaceBundle> {
     handle: null,
     files: [...SHOWCASE_FILES],
     mtimes: new Map(),
-    sidecarMtimes: { state: 0, comments: 0 },
+    sidecarMtimes: { state: 0, comments: 0, issues: 0 },
+    assetUrls: assets.assetUrls,
+    blobUrls: assets.blobUrls,
     bundle,
-  };
+  });
   return bundle;
 }
 
@@ -598,13 +793,16 @@ async function openFsaHandle(
   const workspaceKey = `local://${handle.name}`;
   const stateRes = await readFsaSidecar<WorkspaceState>(handle, 'state.json');
   const commentsRes = await readFsaSidecar<CommentsStore>(handle, 'comments.json');
+  const issuesRes = await readFsaSidecar<IssuesStore>(handle, 'issues.json');
 
   const state = normalizeStateForIr(ir, stateRes.data);
   const comments = normalizeComments(commentsRes.data);
+  const issues = normalizeIssues(issuesRes.data);
   const metrics = computeAllViewMetrics(ir, state.decisions);
-  const bundle: WorkspaceBundle = { ir, state, comments, metrics };
+  const assets = await buildFsaAssetUrls(handle, ir);
+  const bundle: WorkspaceBundle = { ir, state, comments, issues, metrics };
 
-  activeSession = {
+  setActiveSession({
     mode: writableHint ? 'fsa-rw' : 'fsa-ro',
     workspaceKey,
     name: handle.name,
@@ -612,9 +810,15 @@ async function openFsaHandle(
     handle,
     files: scanned.files,
     mtimes: scanned.mtimes,
-    sidecarMtimes: { state: stateRes.mtime, comments: commentsRes.mtime },
+    sidecarMtimes: {
+      state: stateRes.mtime,
+      comments: commentsRes.mtime,
+      issues: issuesRes.mtime,
+    },
+    assetUrls: assets.assetUrls,
+    blobUrls: assets.blobUrls,
     bundle,
-  };
+  });
   return bundle;
 }
 
@@ -646,8 +850,10 @@ export async function openLocalFileList(
   const arr = Array.from(fileList);
   let folderName = folderNameHint?.trim() || '';
   const files: [string, string][] = [];
+  const mediaFiles = new Map<string, File>();
   let diskState: Partial<WorkspaceState> | null = null;
   let diskComments: Partial<CommentsStore> | null = null;
+  let diskIssues: Partial<IssuesStore> | null = null;
 
   for (const file of arr) {
     const rawRel =
@@ -657,20 +863,26 @@ export async function openLocalFileList(
     }
     const parts = rawRel.replace(/\\/g, '/').split('/').filter(Boolean);
     const inner = parts.length > 1 ? parts.slice(1) : parts;
-    // 显式读取工作区根目录下 .arch/ sidecar（comments.json / state.json），不被隐藏目录过滤规则丢弃
+    // 显式读取工作区根目录下 .arch/ sidecar（comments.json / state.json / issues.json），不被隐藏目录过滤规则丢弃
     if (inner.length === 2 && inner[0] === '.arch') {
       if (inner[1] === 'comments.json') {
         diskComments = parseOptionalJson<Partial<CommentsStore>>(await file.text());
       } else if (inner[1] === 'state.json') {
         diskState = parseOptionalJson<Partial<WorkspaceState>>(await file.text());
+      } else if (inner[1] === 'issues.json') {
+        diskIssues = parseOptionalJson<Partial<IssuesStore>>(await file.text());
       }
       continue;
     }
-    if (!file.name.endsWith('.arch')) continue;
     const { relPath, depth, ignored } = normalizeRelativeFilePath(rawRel);
-    if (ignored || depth > MAX_SCAN_DEPTH || !relPath) continue;
-    const text = await file.text();
-    files.push([relPath, text]);
+    if (ignored || !relPath) continue;
+    if (file.name.endsWith('.arch')) {
+      if (depth > MAX_SCAN_DEPTH) continue;
+      const text = await file.text();
+      files.push([relPath, text]);
+    } else if (depth <= MAX_ASSET_SCAN_DEPTH && isSupportedMediaFile(file.name)) {
+      mediaFiles.set(relPath, file);
+    }
   }
 
   if (files.length === 0) {
@@ -683,10 +895,12 @@ export async function openLocalFileList(
   const workspaceKey = `local-ro://${wsName}`;
   const state = normalizeStateForIr(ir, diskState);
   const comments = normalizeComments(diskComments);
+  const issues = normalizeIssues(diskIssues);
   const metrics = computeAllViewMetrics(ir, state.decisions);
-  const bundle: WorkspaceBundle = { ir, state, comments, metrics };
+  const assets = buildFileMapAssetUrls(mediaFiles, ir);
+  const bundle: WorkspaceBundle = { ir, state, comments, issues, metrics };
 
-  activeSession = {
+  setActiveSession({
     mode: 'files-ro',
     workspaceKey,
     name: wsName,
@@ -694,9 +908,11 @@ export async function openLocalFileList(
     handle: null,
     files,
     mtimes: new Map(),
-    sidecarMtimes: { state: 0, comments: 0 },
+    sidecarMtimes: { state: 0, comments: 0, issues: 0 },
+    assetUrls: assets.assetUrls,
+    blobUrls: assets.blobUrls,
     bundle,
-  };
+  });
   return bundle;
 }
 
@@ -714,8 +930,10 @@ async function readAllDirectoryEntries(reader: WebkitDirectoryReader): Promise<W
 
 interface CollectedEntryBundle {
   files: [string, string][];
+  mediaFiles: Map<string, File>;
   diskState: Partial<WorkspaceState> | null;
   diskComments: Partial<CommentsStore> | null;
+  diskIssues: Partial<IssuesStore> | null;
 }
 
 async function collectEntryFiles(
@@ -727,29 +945,46 @@ async function collectEntryFiles(
 ): Promise<void> {
   if (entry.isFile) {
     if (inSidecarDir) {
-      if (entry.name !== 'comments.json' && entry.name !== 'state.json') return;
+      if (
+        entry.name !== 'comments.json' &&
+        entry.name !== 'state.json' &&
+        entry.name !== 'issues.json'
+      ) {
+        return;
+      }
       const file = await new Promise<File>((resolve, reject) => {
         (entry as WebkitFileEntry).file(resolve, reject);
       });
       const text = await file.text();
       if (entry.name === 'comments.json') {
         out.diskComments = parseOptionalJson<Partial<CommentsStore>>(text);
-      } else {
+      } else if (entry.name === 'state.json') {
         out.diskState = parseOptionalJson<Partial<WorkspaceState>>(text);
+      } else {
+        out.diskIssues = parseOptionalJson<Partial<IssuesStore>>(text);
       }
       return;
     }
-    if (!entry.name.endsWith('.arch')) return;
-    const file = await new Promise<File>((resolve, reject) => {
-      (entry as WebkitFileEntry).file(resolve, reject);
-    });
     const relPath = prefix ? `${prefix}/${entry.name}` : entry.name;
-    out.files.push([relPath, await file.text()]);
+    if (entry.name.endsWith('.arch')) {
+      if (depth > MAX_SCAN_DEPTH + 1) return;
+      const file = await new Promise<File>((resolve, reject) => {
+        (entry as WebkitFileEntry).file(resolve, reject);
+      });
+      out.files.push([relPath, await file.text()]);
+      return;
+    }
+    if (isSupportedMediaFile(entry.name)) {
+      const file = await new Promise<File>((resolve, reject) => {
+        (entry as WebkitFileEntry).file(resolve, reject);
+      });
+      out.mediaFiles.set(relPath, file);
+    }
     return;
   }
   if (entry.isDirectory) {
     if (inSidecarDir) return;
-    // 仅允许进入顶层 .arch 目录读取 comments.json 与 state.json
+    // 仅允许进入顶层 .arch 目录读取 comments.json / state.json / issues.json
     if (depth === 1 && entry.name === '.arch') {
       const reader = (entry as WebkitDirectoryEntry).createReader();
       const children = await readAllDirectoryEntries(reader);
@@ -758,7 +993,7 @@ async function collectEntryFiles(
       }
       return;
     }
-    if (depth > MAX_SCAN_DEPTH) return;
+    if (depth > MAX_ASSET_SCAN_DEPTH) return;
     if (depth > 0 && (IGNORED_DIRS.has(entry.name) || entry.name.startsWith('.'))) return;
     const reader = (entry as WebkitDirectoryEntry).createReader();
     const children = await readAllDirectoryEntries(reader);
@@ -838,8 +1073,10 @@ export async function openCapturedDataTransfer(
     }
     const collected: CollectedEntryBundle = {
       files: [],
+      mediaFiles: new Map(),
       diskState: null,
       diskComments: null,
+      diskIssues: null,
     };
     let folderName = '';
     for (const entry of entries) {
@@ -857,10 +1094,12 @@ export async function openCapturedDataTransfer(
     const workspaceKey = `local-ro://${wsName}`;
     const state = normalizeStateForIr(ir, collected.diskState);
     const comments = normalizeComments(collected.diskComments);
+    const issues = normalizeIssues(collected.diskIssues);
     const metrics = computeAllViewMetrics(ir, state.decisions);
-    const bundle: WorkspaceBundle = { ir, state, comments, metrics };
+    const assets = buildFileMapAssetUrls(collected.mediaFiles, ir);
+    const bundle: WorkspaceBundle = { ir, state, comments, issues, metrics };
 
-    activeSession = {
+    setActiveSession({
       mode: 'files-ro',
       workspaceKey,
       name: wsName,
@@ -868,9 +1107,11 @@ export async function openCapturedDataTransfer(
       handle: null,
       files: collected.files,
       mtimes: new Map(),
-      sidecarMtimes: { state: 0, comments: 0 },
+      sidecarMtimes: { state: 0, comments: 0, issues: 0 },
+      assetUrls: assets.assetUrls,
+      blobUrls: assets.blobUrls,
       bundle,
-    };
+    });
     return { kind: 'workspace', bundle };
   }
 
@@ -958,19 +1199,29 @@ export async function refreshLocalWorkspace(): Promise<boolean> {
   const ir = await compileFiles(handle.name, scanned.files);
   const stateRes = await readFsaSidecar<WorkspaceState>(handle, 'state.json');
   const commentsRes = await readFsaSidecar<CommentsStore>(handle, 'comments.json');
+  const issuesRes = await readFsaSidecar<IssuesStore>(handle, 'issues.json');
   const fallbackState = stateRes.data ?? activeSession.bundle.state;
   const fallbackComments = commentsRes.data ?? activeSession.bundle.comments;
+  const fallbackIssues = issuesRes.data ?? activeSession.bundle.issues ?? null;
   const state = normalizeStateForIr(ir, fallbackState);
   const comments = normalizeComments(fallbackComments);
+  const issues = normalizeIssues(fallbackIssues);
   const metrics = computeAllViewMetrics(ir, state.decisions);
+  const assets = await buildFsaAssetUrls(handle, ir);
 
-  activeSession = {
+  setActiveSession({
     ...activeSession,
     files: scanned.files,
     mtimes: scanned.mtimes,
-    sidecarMtimes: { state: stateRes.mtime, comments: commentsRes.mtime },
-    bundle: { ir, state, comments, metrics },
-  };
+    sidecarMtimes: {
+      state: stateRes.mtime,
+      comments: commentsRes.mtime,
+      issues: issuesRes.mtime,
+    },
+    assetUrls: assets.assetUrls,
+    blobUrls: assets.blobUrls,
+    bundle: { ir, state, comments, issues, metrics },
+  });
   emitUpdate();
   return true;
 }
@@ -1010,6 +1261,19 @@ async function persistActiveComments(comments: CommentsStore): Promise<void> {
     const res = await writeFsaSidecar(session.handle, 'comments.json', comments);
     if (res.ok) {
       session.sidecarMtimes.comments = res.mtime;
+    } else {
+      session.writable = false;
+      session.mode = 'fsa-ro';
+    }
+  }
+}
+
+async function persistActiveIssues(issues: IssuesStore): Promise<void> {
+  const session = await ensureActiveSession();
+  if (session.handle && session.writable) {
+    const res = await writeFsaSidecar(session.handle, 'issues.json', issues);
+    if (res.ok) {
+      session.sidecarMtimes.issues = res.mtime;
     } else {
       session.writable = false;
       session.mode = 'fsa-ro';
@@ -1215,6 +1479,144 @@ export const standaloneApi = {
     return { deleted };
   },
 
+  async addIssue(payload: {
+    boardId: string;
+    title: string;
+    column?: string;
+    priority?: string;
+    tags?: string[];
+    description?: string;
+    reproSteps?: string | null;
+    target?: RefTarget | null;
+  }): Promise<IssueEntry> {
+    const session = await ensureActiveSession();
+    const curStore: IssuesStore = session.bundle.issues ?? { schemaVersion: 1, issues: [] };
+    const board = session.bundle.ir.boards?.find((b) => b.id === payload.boardId);
+    const prefix = board?.prefix || 'ISS';
+    const existingIds = [
+      ...curStore.issues.map((i) => i.id),
+      ...(board?.items.map((i) => i.id) ?? []),
+    ];
+    let maxNum = 0;
+    for (const id of existingIds) {
+      if (id.startsWith(`${prefix}-`)) {
+        const n = Number.parseInt(id.slice(prefix.length + 1), 10);
+        if (Number.isFinite(n)) maxNum = Math.max(maxNum, n);
+      }
+    }
+    const now = new Date().toISOString();
+    const entry: IssueEntry = {
+      id: `${prefix}-${String(maxNum + 1).padStart(3, '0')}`,
+      boardId: payload.boardId,
+      title: payload.title.trim(),
+      column: payload.column || board?.columns[0]?.id || 'open',
+      priority: payload.priority || 'P2',
+      tags: payload.tags ?? [],
+      description: (payload.description ?? '').trim(),
+      reproSteps: payload.reproSteps?.trim() || null,
+      target: payload.target ?? null,
+      author: null,
+      createdAt: now,
+      updatedAt: now,
+      resolution: null,
+    };
+    const nextStore: IssuesStore = {
+      schemaVersion: curStore.schemaVersion || 1,
+      issues: [...curStore.issues, entry],
+    };
+    await persistActiveIssues(nextStore);
+    session.bundle = { ...session.bundle, issues: nextStore };
+    return entry;
+  },
+
+  async updateIssue(
+    id: string,
+    patch: {
+      title?: string;
+      column?: string;
+      priority?: string;
+      tags?: string[];
+      description?: string;
+      reproSteps?: string | null;
+      target?: RefTarget | null;
+      resolution?: string | null;
+    }
+  ): Promise<IssueEntry> {
+    const session = await ensureActiveSession();
+    const curStore: IssuesStore = session.bundle.issues ?? { schemaVersion: 1, issues: [] };
+    const now = new Date().toISOString();
+    let list = [...curStore.issues];
+    let idx = list.findIndex((i) => i.id === id);
+    if (idx < 0) {
+      for (const b of session.bundle.ir.boards ?? []) {
+        const seed = b.items.find((it) => it.id === id);
+        if (seed) {
+          list.push({
+            id: seed.id,
+            boardId: b.id,
+            title: seed.title,
+            column: seed.column,
+            priority: seed.priority,
+            tags: [...seed.tags],
+            description: seed.description,
+            reproSteps: seed.reproSteps ?? null,
+            target: seed.target ?? null,
+            author: null,
+            createdAt: now,
+            updatedAt: now,
+            resolution: null,
+          });
+          idx = list.length - 1;
+          break;
+        }
+      }
+    }
+    if (idx < 0) throw new Error(`Issue not found: ${id}`);
+    const cur = list[idx];
+    const updated: IssueEntry = {
+      ...cur,
+      ...(patch.title !== undefined ? { title: patch.title.trim() } : {}),
+      ...(patch.column !== undefined ? { column: patch.column } : {}),
+      ...(patch.priority !== undefined ? { priority: patch.priority } : {}),
+      ...(patch.tags !== undefined ? { tags: patch.tags } : {}),
+      ...(patch.description !== undefined ? { description: patch.description.trim() } : {}),
+      ...(patch.reproSteps !== undefined ? { reproSteps: patch.reproSteps?.trim() || null } : {}),
+      ...(patch.target !== undefined ? { target: patch.target } : {}),
+      ...(patch.resolution !== undefined ? { resolution: patch.resolution?.trim() || null } : {}),
+      updatedAt: now,
+    };
+    list[idx] = updated;
+    const nextStore: IssuesStore = {
+      schemaVersion: curStore.schemaVersion || 1,
+      issues: list,
+    };
+    await persistActiveIssues(nextStore);
+    session.bundle = {
+      ...session.bundle,
+      issues: nextStore,
+    };
+    return updated;
+  },
+
+  async deleteIssue(id: string): Promise<{ deleted: boolean }> {
+    const session = await ensureActiveSession();
+    const curStore: IssuesStore = session.bundle.issues ?? { schemaVersion: 1, issues: [] };
+    const next = curStore.issues.filter((i) => i.id !== id);
+    const deleted = next.length !== curStore.issues.length;
+    if (deleted) {
+      const nextStore: IssuesStore = {
+        schemaVersion: curStore.schemaVersion || 1,
+        issues: next,
+      };
+      await persistActiveIssues(nextStore);
+      session.bundle = {
+        ...session.bundle,
+        issues: nextStore,
+      };
+    }
+    return { deleted };
+  },
+
   async readSourceFile(path: string): Promise<{ path: string; content: string }> {
     const session = await ensureActiveSession();
     const found = session.files.find(([rel]) => rel === path);
@@ -1230,7 +1632,8 @@ export const standaloneApi = {
     const raw = wasm.export_markdown_json(
       JSON.stringify(session.bundle.ir),
       JSON.stringify(session.bundle.state),
-      JSON.stringify(session.bundle.comments)
+      JSON.stringify(session.bundle.comments),
+      JSON.stringify(session.bundle.issues ?? { schemaVersion: 1, issues: [] })
     );
     return parseWasmJson<{ filename: string; markdown: string }>(raw);
   },
@@ -1253,7 +1656,8 @@ export const standaloneApi = {
       JSON.stringify(session.bundle.ir),
       JSON.stringify(session.bundle.state),
       JSON.stringify(session.bundle.comments),
-      JSON.stringify(optsPayload)
+      JSON.stringify(optsPayload),
+      JSON.stringify(session.bundle.issues ?? { schemaVersion: 1, issues: [] })
     );
     return parseWasmJson<{
       filename: string;

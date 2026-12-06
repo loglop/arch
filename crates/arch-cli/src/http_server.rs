@@ -2,8 +2,8 @@ use arch_app::{AppDispatcher, AppEvent};
 use arch_assets::get_web_asset;
 use axum::{
     body::Bytes,
-    extract::{Request, State},
-    http::{header, Method, StatusCode, Uri},
+    extract::{Query, Request, State},
+    http::{header, HeaderMap, Method, StatusCode, Uri},
     middleware::{self, Next},
     response::{
         sse::{Event, KeepAlive, Sse},
@@ -14,6 +14,7 @@ use axum::{
 };
 use futures_util::stream::Stream;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::Duration;
@@ -23,10 +24,88 @@ use tokio_stream::StreamExt;
 pub fn build_router(dispatcher: Arc<AppDispatcher>) -> Router {
     Router::new()
         .route("/api/events", get(workspace_events))
+        .route("/api/workspace/asset", get(workspace_asset))
         .route("/api/{*rest}", any(dispatch_api))
         .fallback(get(embedded_ui_asset))
         .with_state(dispatcher)
         .layer(middleware::from_fn(host_guard_middleware))
+}
+
+fn parse_byte_range(range_header: &str, total: usize) -> Option<(usize, usize)> {
+    if total == 0 {
+        return None;
+    }
+    let spec = range_header.trim().strip_prefix("bytes=")?;
+    let first = spec.split(',').next()?.trim();
+    let (start_s, end_s) = first.split_once('-')?;
+    if start_s.is_empty() {
+        let suffix: usize = end_s.parse().ok()?;
+        if suffix == 0 {
+            return None;
+        }
+        let start = total.saturating_sub(suffix);
+        return Some((start, total - 1));
+    }
+    let start: usize = start_s.parse().ok()?;
+    if start >= total {
+        return None;
+    }
+    let end = if end_s.is_empty() {
+        total - 1
+    } else {
+        end_s.parse::<usize>().ok()?.min(total - 1)
+    };
+    if end < start {
+        return None;
+    }
+    Some((start, end))
+}
+
+async fn workspace_asset(
+    State(app): State<Arc<AppDispatcher>>,
+    Query(q): Query<HashMap<String, String>>,
+    headers: HeaderMap,
+) -> Response {
+    let mount = q.get("mount").map(String::as_str).unwrap_or("");
+    let path = q.get("path").map(String::as_str).unwrap_or("");
+    match app.resolve_workspace_asset(mount, path) {
+        Ok((bytes, mime)) => {
+            let total = bytes.len();
+            if let Some(range_val) = headers.get(header::RANGE).and_then(|v| v.to_str().ok())
+                && let Some((start, end)) = parse_byte_range(range_val, total)
+            {
+                let slice = bytes[start..=end].to_vec();
+                return (
+                    StatusCode::PARTIAL_CONTENT,
+                    [
+                        (header::CONTENT_TYPE, mime.to_string()),
+                        (header::ACCEPT_RANGES, "bytes".to_string()),
+                        (
+                            header::CONTENT_RANGE,
+                            format!("bytes {}-{}/{}", start, end, total),
+                        ),
+                        (header::CACHE_CONTROL, "public, max-age=60".to_string()),
+                    ],
+                    slice,
+                )
+                    .into_response();
+            }
+            (
+                StatusCode::OK,
+                [
+                    (header::CONTENT_TYPE, mime.to_string()),
+                    (header::ACCEPT_RANGES, "bytes".to_string()),
+                    (header::CACHE_CONTROL, "public, max-age=60".to_string()),
+                ],
+                bytes,
+            )
+                .into_response()
+        }
+        Err((status, msg)) => {
+            let code = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+            (code, Json(json!({ "error": msg }))).into_response()
+        }
+    }
 }
 
 async fn host_guard_middleware(req: Request, next: Next) -> Response {

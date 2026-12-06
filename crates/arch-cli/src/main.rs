@@ -1,14 +1,25 @@
 mod dsl_help;
 mod http_server;
+mod query;
 
 use anyhow::Result;
 use arch_app::AppDispatcher;
 use arch_assets::scaffold_starter_workspace;
 use arch_compiler::compile_workspace_dir;
+use arch_ir::RefTarget;
 use arch_runtime::{
-    build_export_bundle, default_data_dir, enrich_comments, export_markdown, export_zip_bytes,
-    load_workspace_bundle, update_comment, write_export_dir, ExportOptions,
+    add_issue, build_export_bundle_with_issues, default_data_dir, delete_issue,
+    export_markdown_with_issues, export_zip_bytes, load_workspace_bundle, update_comment,
+    update_issue, CreateIssueInput, ExportOptions, UpdateIssuePatch, write_export_dir,
 };
+use query::comments::{filter_comments, CommentFilter};
+use query::issues::{
+    compute_issue_stats, filter_issues, find_issue_by_id, CompactIssue, IssueListFilter,
+};
+use query::tables::{
+    compute_table_group_stats, list_tables, query_table_rows, TableQueryFilter, WhereClause,
+};
+use query::{format_ref_target, split_csv};
 use clap::{Parser, Subcommand};
 use std::fs;
 use std::net::SocketAddr;
@@ -24,9 +35,13 @@ ARCHDSL QUICK HELP (FOR AGENTS WITHOUT SOURCE CONTEXT):
 AGENT EDITING LOOP:
   1. arch dsl <topic>                          # Check exact DSL syntax before authoring
   2. arch check <dir> --json                   # Static syntax + cross-ref + choice coverage gate
-  3. arch comments <dir> --open --json         # Fetch open review comments with exact file:line spans
+  3. arch comments <dir> --open --json         # Fetch open review comments (supports --diagram/-q/--limit)
   4. arch resolve <dir> <id> --note \"...\"      # Mark addressed comments resolved
-  5. arch export <dir> --format zip -o ./out.zip # Export offline Markdown tree + SVG + HTML shell ZIP
+  5. arch issues list <dir> --open --compact --json  # Filtered/paged kanban query (--column/--priority/--tag/-q/--sort/--limit)
+  6. arch issues get <dir> <id> --json         # Fetch full details for a single card
+  7. arch issues update <dir> <id> --column done --resolution \"...\"  # Advance item state after fixing
+  8. arch query <dir> --table <id> --status 缺失,部分 --limit 20 --json  # Query .arch table rows with --where/--stats/--select
+  9. arch export <dir> --format zip -o ./out.zip # Export offline Markdown tree + SVG + HTML shell ZIP
 
 KEY MODELING RULE (BRANCH-AS-NODE):
   Model mutually exclusive branches as explicit nodes inside `choice <decision> { option <val> { ... } }`.
@@ -112,7 +127,7 @@ enum Commands {
     },
     /// List review comments (enriched with exact .arch file:line spans) for Agent-driven editing
     #[command(
-        after_long_help = "EXAMPLES:\n  arch comments ./my-arch --open --json"
+        after_long_help = "EXAMPLES:\n  arch comments ./my-arch --open --json\n  arch comments ./my-arch --open --diagram overview -q 缓存 --limit 20"
     )]
     Comments {
         /// Path to the ArchDSL workspace directory
@@ -120,13 +135,34 @@ enum Commands {
         /// Only include unresolved (open) comments
         #[arg(long)]
         open: bool,
-        /// Emit machine-readable JSON array
+        /// Only include resolved comments
+        #[arg(long)]
+        resolved: bool,
+        /// Filter by comma-separated diagram / table / doc / decision IDs
+        #[arg(long)]
+        diagram: Option<String>,
+        /// Filter by target element / row / block ID substring
+        #[arg(long)]
+        target: Option<String>,
+        /// Full-text substring filter on id, body, author, or resolution note
+        #[arg(short = 'q', long)]
+        query: Option<String>,
+        /// Skip first N matched comments
+        #[arg(long, default_value_t = 0)]
+        offset: usize,
+        /// Maximum number of comments to return
+        #[arg(long)]
+        limit: Option<usize>,
+        /// Print only the matched count
+        #[arg(long)]
+        count: bool,
+        /// Emit machine-readable JSON output
         #[arg(long)]
         json: bool,
     },
-    /// Mark a review comment as resolved (with optional resolution note)
+    /// Mark a review comment as resolved (or pass --reopen to re-open it)
     #[command(
-        after_long_help = "EXAMPLES:\n  arch resolve ./my-arch cmt_01 --note \"Split into choice options\""
+        after_long_help = "EXAMPLES:\n  arch resolve ./my-arch cmt_01 --note \"Split into choice options\"\n  arch resolve ./my-arch cmt_01 --reopen"
     )]
     Resolve {
         /// Path to the ArchDSL workspace directory
@@ -136,6 +172,80 @@ enum Commands {
         /// Optional human-readable resolution note recorded in .arch/comments.json
         #[arg(long)]
         note: Option<String>,
+        /// Re-open a previously resolved comment instead of resolving it
+        #[arg(long)]
+        reopen: bool,
+    },
+    /// Re-open a previously resolved review comment (shorthand for `arch resolve --reopen`)
+    #[command(
+        after_long_help = "EXAMPLES:\n  arch reopen ./my-arch cmt_01"
+    )]
+    Reopen {
+        /// Path to the ArchDSL workspace directory
+        dir: PathBuf,
+        /// Comment ID returned by `arch comments`
+        comment_id: String,
+    },
+    /// List, inspect, summarize, create, update, move, or delete interactive board items in .arch/issues.json
+    #[command(
+        after_long_help = "EXAMPLES:\n  arch issues list ./my-arch --open --priority P0,P1 --sort priority --compact --json\n  arch issues list ./my-arch --column todo,in_progress --tag map -q 传送 --limit 20\n  arch issues get ./my-arch MMT-008 --json\n  arch issues stats ./my-arch --json\n  arch issues add ./my-arch --board bug_board --title \"Door stuck\" --priority P1 --tags map\n  arch issues update ./my-arch BUG-001 --column verify --add-tag map --resolution \"Fixed warp lock\"\n  arch issues move ./my-arch done MMT-007 MMT-008 --resolution \"已验收\"\n  arch issues delete ./my-arch BUG-001"
+    )]
+    Issues {
+        #[command(subcommand)]
+        action: IssuesAction,
+    },
+    /// Query and aggregate rows across .arch tables with --where, --status, --select, --stats, and pagination
+    #[command(
+        after_long_help = "EXAMPLES:\n  arch query ./my-arch --list-tables\n  arch query ./my-arch --table parity_maps --status 缺失,部分 --limit 20\n  arch query ./my-arch --table parity_monsters --where 分类=赏金首 --select \"ROM ID,名称与标识,状态\"\n  arch query ./my-arch --table parity_equipment --where 品类~战车 --stats 品类 --json\n  arch query ./my-arch -q 诺亚 --count"
+    )]
+    Query {
+        /// Path to the ArchDSL workspace directory
+        dir: PathBuf,
+        /// List all tables in the workspace with column headers and row counts
+        #[arg(long)]
+        list_tables: bool,
+        /// Filter by comma-separated table IDs (omit to query across all tables)
+        #[arg(short = 't', long)]
+        table: Option<String>,
+        /// Filter by comma-separated row #IDs
+        #[arg(long)]
+        id: Option<String>,
+        /// Repeatable column predicate: <col>=<val>, <col>!=<val>, or <col>~<substr> (col can be header name or 0-based index)
+        #[arg(short = 'w', long = "where")]
+        wheres: Vec<String>,
+        /// Filter rows containing any of the comma-separated status badges (e.g. 缺失,部分)
+        #[arg(long)]
+        status: Option<String>,
+        /// Full-row case-insensitive substring search across row ID and all cells
+        #[arg(short = 'q', long)]
+        query: Option<String>,
+        /// Project only comma-separated columns (by header name or 0-based index)
+        #[arg(long)]
+        select: Option<String>,
+        /// Sort rows by column header name, 0-based index, or `id`
+        #[arg(long)]
+        sort: Option<String>,
+        /// Reverse sort order
+        #[arg(long)]
+        desc: bool,
+        /// Skip first N matched rows
+        #[arg(long, default_value_t = 0)]
+        offset: usize,
+        /// Maximum number of rows to return
+        #[arg(long)]
+        limit: Option<usize>,
+        /// Print only the matched row count
+        #[arg(long)]
+        count: bool,
+        /// Group matched rows and count by column header, 0-based index, or `table`
+        #[arg(long)]
+        stats: Option<String>,
+        /// Include rows whose `when` branch condition currently evaluates to false
+        #[arg(long)]
+        all_branches: bool,
+        /// Emit machine-readable JSON output
+        #[arg(long)]
+        json: bool,
     },
     /// Export decided architecture state as offline ZIP bundle, Markdown directory, single Markdown, or JSON IR
     #[command(
@@ -167,6 +277,202 @@ enum Commands {
         /// Workspace display title written into workspace.arch
         #[arg(long, default_value = "Architecture Spec")]
         title: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum IssuesAction {
+    /// List board items with multi-condition filtering, sorting, pagination, and compact summary mode
+    List {
+        /// Path to the ArchDSL workspace directory
+        dir: PathBuf,
+        /// Filter by comma-separated board IDs
+        #[arg(long)]
+        board: Option<String>,
+        /// Filter by comma-separated column IDs (e.g. todo,in_progress)
+        #[arg(long)]
+        column: Option<String>,
+        /// Exclude comma-separated column IDs (e.g. done,verify)
+        #[arg(long)]
+        exclude_column: Option<String>,
+        /// Filter by comma-separated priorities (e.g. P0,P1)
+        #[arg(long)]
+        priority: Option<String>,
+        /// Filter by comma-separated tags (matches any tag unless --tag-all is set)
+        #[arg(long, alias = "tags")]
+        tag: Option<String>,
+        /// Require all specified tags to match instead of any
+        #[arg(long)]
+        tag_all: bool,
+        /// Case-insensitive full-text search across id, title, desc, steps, resolution, and tags
+        #[arg(short = 'q', long)]
+        query: Option<String>,
+        /// Filter by cross-diagram target reference (e.g. @parity_maps or parity_maps#MAP_01)
+        #[arg(long = "ref")]
+        target_ref: Option<String>,
+        /// Filter by author substring
+        #[arg(long)]
+        author: Option<String>,
+        /// Filter items updated on or after ISO-8601 date/timestamp (e.g. 2026-12-01)
+        #[arg(long)]
+        since: Option<String>,
+        /// Exclude items in terminal columns (e.g. done/closed)
+        #[arg(long)]
+        open: bool,
+        /// Only include items in terminal columns (e.g. done/closed)
+        #[arg(long)]
+        closed: bool,
+        /// Sort by field: priority | updated | created | column | id
+        #[arg(long)]
+        sort: Option<String>,
+        /// Reverse sort order
+        #[arg(long)]
+        desc: bool,
+        /// Skip first N matched items
+        #[arg(long, default_value_t = 0)]
+        offset: usize,
+        /// Maximum number of items to return
+        #[arg(long)]
+        limit: Option<usize>,
+        /// Emit compact summary fields (omits long description/reproSteps in JSON to save tokens)
+        #[arg(long)]
+        compact: bool,
+        /// Print only the matched item count
+        #[arg(long)]
+        count: bool,
+        /// Emit machine-readable JSON output
+        #[arg(long)]
+        json: bool,
+    },
+    /// Inspect full details of a single board item by ID (case-insensitive)
+    #[command(alias = "show")]
+    Get {
+        /// Path to the ArchDSL workspace directory
+        dir: PathBuf,
+        /// Item ID (e.g. MMT-008 or BUG-001)
+        issue_id: String,
+        /// Emit machine-readable JSON object
+        #[arg(long)]
+        json: bool,
+    },
+    /// Summarize card counts grouped by board, column, and priority
+    Stats {
+        /// Path to the ArchDSL workspace directory
+        dir: PathBuf,
+        /// Optional comma-separated board IDs to summarize
+        #[arg(long)]
+        board: Option<String>,
+        /// Emit machine-readable JSON summary
+        #[arg(long)]
+        json: bool,
+    },
+    /// Create a new interactive board item persisted in .arch/issues.json
+    Add {
+        /// Path to the ArchDSL workspace directory
+        dir: PathBuf,
+        /// Target board ID declared in .arch
+        #[arg(long)]
+        board: String,
+        /// Concise item/bug title
+        #[arg(long)]
+        title: String,
+        /// Initial column ID (defaults to board's first column)
+        #[arg(long)]
+        column: Option<String>,
+        /// Priority label (e.g. P0, P1, P2, P3)
+        #[arg(long, default_value = "P2")]
+        priority: String,
+        /// Comma-separated tags (e.g. map,ui)
+        #[arg(long)]
+        tags: Option<String>,
+        /// Detailed description or context
+        #[arg(long, default_value = "")]
+        desc: String,
+        /// Reproduction or acceptance steps
+        #[arg(long)]
+        steps: Option<String>,
+        /// Optional cross-diagram link such as @overview#N1
+        #[arg(long = "ref")]
+        target_ref: Option<String>,
+        /// Emit created item as JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Update one or more existing board items (supports comma-separated or multiple IDs, validated columns, incremental tags)
+    Update {
+        /// Path to the ArchDSL workspace directory
+        dir: PathBuf,
+        /// One or more item IDs (case-insensitive, supports comma-separated like MMT-007,MMT-008)
+        #[arg(required = true)]
+        issue_ids: Vec<String>,
+        /// Move item(s) to another declared board ID
+        #[arg(long)]
+        board: Option<String>,
+        /// Move item(s) to target column ID (validated against board columns)
+        #[arg(long)]
+        column: Option<String>,
+        /// Update priority label (e.g. P0, P1, P2)
+        #[arg(long)]
+        priority: Option<String>,
+        /// Update title
+        #[arg(long)]
+        title: Option<String>,
+        /// Update description
+        #[arg(long)]
+        desc: Option<String>,
+        /// Update reproduction or acceptance steps
+        #[arg(long)]
+        steps: Option<String>,
+        /// Replace all tags with comma-separated list
+        #[arg(long)]
+        tags: Option<String>,
+        /// Incrementally add comma-separated tags (deduplicated)
+        #[arg(long)]
+        add_tag: Option<String>,
+        /// Incrementally remove comma-separated tags
+        #[arg(long)]
+        remove_tag: Option<String>,
+        /// Set cross-diagram link such as @overview#N1
+        #[arg(long = "ref")]
+        target_ref: Option<String>,
+        /// Clear cross-diagram target link
+        #[arg(long)]
+        clear_ref: bool,
+        /// Record fix/verification resolution note
+        #[arg(long)]
+        resolution: Option<String>,
+        /// Clear existing resolution note (e.g. when reopening)
+        #[arg(long)]
+        clear_resolution: bool,
+        /// Emit updated item(s) as JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Shorthand to move one or more board items to a validated target column
+    Move {
+        /// Path to the ArchDSL workspace directory
+        dir: PathBuf,
+        /// Target column ID (validated against the item's board)
+        column: String,
+        /// One or more item IDs (case-insensitive, supports comma-separated)
+        #[arg(required = true)]
+        issue_ids: Vec<String>,
+        /// Optional resolution note recorded alongside the move
+        #[arg(long)]
+        resolution: Option<String>,
+        /// Clear existing resolution note
+        #[arg(long)]
+        clear_resolution: bool,
+        /// Emit updated item(s) as JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Delete a live sidecar board item from .arch/issues.json
+    Delete {
+        /// Path to the ArchDSL workspace directory
+        dir: PathBuf,
+        /// Item ID (e.g. BUG-001)
+        issue_id: String,
     },
 }
 
@@ -326,6 +632,7 @@ async fn run_async_command(data_dir: PathBuf, cmd: Commands) -> Result<()> {
                         "timelines": ir.timelines.len(),
                         "tables": ir.tables.len(),
                         "docs": ir.docs.len(),
+                        "boards": ir.boards.len(),
                         "views": ir.views.len(),
                         "diagnostics": ir.diagnostics,
                     }))?
@@ -349,15 +656,41 @@ async fn run_async_command(data_dir: PathBuf, cmd: Commands) -> Result<()> {
             }
             Ok(())
         }
-        Commands::Comments { dir, open, json } => {
+        Commands::Comments {
+            dir,
+            open,
+            resolved,
+            diagram,
+            target,
+            query,
+            offset,
+            limit,
+            count,
+            json,
+        } => {
             let bundle = load_workspace_bundle(&dir)?;
-            let list = enrich_comments(&bundle.ir, &bundle.comments, open);
-            if json {
+            let filter = CommentFilter {
+                open,
+                resolved,
+                diagrams: split_csv(diagram.as_deref()),
+                target,
+                query,
+                offset,
+                limit,
+            };
+            let (list, total) = filter_comments(&bundle, &filter);
+            if count {
+                if json {
+                    println!("{}", serde_json::json!({ "count": total }));
+                } else {
+                    println!("{total}");
+                }
+            } else if json {
                 println!("{}", serde_json::to_string_pretty(&list)?);
             } else if list.is_empty() {
                 println!("No comments found.");
             } else {
-                for c in list {
+                for c in &list {
                     let loc = c
                         .source_span
                         .as_ref()
@@ -368,6 +701,9 @@ async fn run_async_command(data_dir: PathBuf, cmd: Commands) -> Result<()> {
                         c.entry.id, c.entry.status, loc, c.entry.body
                     );
                 }
+                if list.len() < total {
+                    println!("-- showing {} of {} matched comments --", list.len(), total);
+                }
             }
             Ok(())
         }
@@ -375,10 +711,464 @@ async fn run_async_command(data_dir: PathBuf, cmd: Commands) -> Result<()> {
             dir,
             comment_id,
             note,
+            reopen,
         } => {
-            match update_comment(&dir, &comment_id, Some("resolved".into()), None, note)? {
-                Some(c) => println!("Resolved comment {}", c.id),
+            let target_status = if reopen { "open" } else { "resolved" };
+            match update_comment(&dir, &comment_id, Some(target_status.into()), None, note)? {
+                Some(c) => {
+                    if reopen {
+                        println!("Reopened comment {}", c.id);
+                    } else {
+                        println!("Resolved comment {}", c.id);
+                    }
+                }
                 None => anyhow::bail!("Comment '{}' not found", comment_id),
+            }
+            Ok(())
+        }
+        Commands::Reopen { dir, comment_id } => {
+            match update_comment(&dir, &comment_id, Some("open".into()), None, None)? {
+                Some(c) => println!("Reopened comment {}", c.id),
+                None => anyhow::bail!("Comment '{}' not found", comment_id),
+            }
+            Ok(())
+        }
+        Commands::Issues { action } => match action {
+            IssuesAction::List {
+                dir,
+                board,
+                column,
+                exclude_column,
+                priority,
+                tag,
+                tag_all,
+                query,
+                target_ref,
+                author,
+                since,
+                open,
+                closed,
+                sort,
+                desc,
+                offset,
+                limit,
+                compact,
+                count,
+                json,
+            } => {
+                let bundle = load_workspace_bundle(&dir)?;
+                let filter = IssueListFilter {
+                    boards: split_csv(board.as_deref()),
+                    columns: split_csv(column.as_deref()),
+                    exclude_columns: split_csv(exclude_column.as_deref()),
+                    priorities: split_csv(priority.as_deref()),
+                    tags: split_csv(tag.as_deref()),
+                    tag_all,
+                    query,
+                    target_ref,
+                    author,
+                    since,
+                    open,
+                    closed,
+                    sort,
+                    desc,
+                    offset,
+                    limit,
+                };
+                let (list, total) = filter_issues(&bundle, &filter);
+                if count {
+                    if json {
+                        println!("{}", serde_json::json!({ "count": total }));
+                    } else {
+                        println!("{total}");
+                    }
+                } else if json {
+                    if compact {
+                        let slim: Vec<CompactIssue> = list.iter().map(CompactIssue::from).collect();
+                        println!("{}", serde_json::to_string_pretty(&slim)?);
+                    } else {
+                        println!("{}", serde_json::to_string_pretty(&list)?);
+                    }
+                } else if list.is_empty() {
+                    println!("No issues found.");
+                } else {
+                    for it in &list {
+                        let tags = if it.tags.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" [{}]", it.tags.join(","))
+                        };
+                        let tgt = it
+                            .target
+                            .as_ref()
+                            .map(|t| format!(" {}", format_ref_target(t)))
+                            .unwrap_or_default();
+                        println!(
+                            "[{}] ({} | {} | {}) {}{}{}",
+                            it.id, it.board_id, it.column, it.priority, it.title, tags, tgt
+                        );
+                    }
+                    if list.len() < total {
+                        println!("-- showing {} of {} matched issues --", list.len(), total);
+                    }
+                }
+                Ok(())
+            }
+            IssuesAction::Get {
+                dir,
+                issue_id,
+                json,
+            } => {
+                let bundle = load_workspace_bundle(&dir)?;
+                let Some(it) = find_issue_by_id(&bundle, &issue_id) else {
+                    anyhow::bail!("Issue '{}' not found", issue_id);
+                };
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&it)?);
+                } else {
+                    println!("[{}] {}", it.id, it.title);
+                    println!(
+                        "  board: {} | column: {} | priority: {}",
+                        it.board_id, it.column, it.priority
+                    );
+                    if !it.tags.is_empty() {
+                        println!("  tags: {}", it.tags.join(", "));
+                    }
+                    if let Some(ref tgt) = it.target {
+                        println!("  ref: {}", format_ref_target(tgt));
+                    }
+                    if let Some(ref author) = it.author {
+                        println!("  author: {author}");
+                    }
+                    println!("  created: {} | updated: {}", it.created_at, it.updated_at);
+                    if !it.description.trim().is_empty() {
+                        println!("  desc: {}", it.description);
+                    }
+                    if let Some(ref steps) = it.repro_steps
+                        && !steps.trim().is_empty()
+                    {
+                        println!("  steps: {steps}");
+                    }
+                    if let Some(ref res) = it.resolution
+                        && !res.trim().is_empty()
+                    {
+                        println!("  resolution: {res}");
+                    }
+                }
+                Ok(())
+            }
+            IssuesAction::Stats { dir, board, json } => {
+                let bundle = load_workspace_bundle(&dir)?;
+                let boards_filter = split_csv(board.as_deref());
+                let summary = compute_issue_stats(&bundle, &boards_filter);
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&summary)?);
+                } else {
+                    println!(
+                        "Total: {} issues (open: {}, closed: {})",
+                        summary.total, summary.open, summary.closed
+                    );
+                    for bd in &summary.boards {
+                        let cols: Vec<String> = bd
+                            .by_column
+                            .iter()
+                            .map(|(k, v)| format!("{k}={v}"))
+                            .collect();
+                        let prios: Vec<String> = bd
+                            .by_priority
+                            .iter()
+                            .map(|(k, v)| format!("{k}={v}"))
+                            .collect();
+                        println!(
+                            "  {} ({}) — total={} open={} closed={} | cols: [{}] | prio: [{}]",
+                            bd.board_id,
+                            bd.title,
+                            bd.total,
+                            bd.open,
+                            bd.closed,
+                            cols.join(", "),
+                            prios.join(", ")
+                        );
+                    }
+                }
+                Ok(())
+            }
+            IssuesAction::Add {
+                dir,
+                board,
+                title,
+                column,
+                priority,
+                tags,
+                desc,
+                steps,
+                target_ref,
+                json,
+            } => {
+                let bundle = load_workspace_bundle(&dir)?;
+                let tag_list: Vec<String> = tags
+                    .unwrap_or_default()
+                    .split(',')
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                let target = target_ref.as_deref().and_then(parse_cli_ref_target);
+                let created = add_issue(
+                    &dir,
+                    &bundle.ir,
+                    CreateIssueInput {
+                        board_id: board,
+                        title,
+                        column,
+                        priority: Some(priority),
+                        tags: tag_list,
+                        description: desc,
+                        repro_steps: steps,
+                        target,
+                        author: None,
+                    },
+                )?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&created)?);
+                } else {
+                    println!(
+                        "Created {} [{}] ({}) {}",
+                        created.id, created.board_id, created.column, created.title
+                    );
+                }
+                Ok(())
+            }
+            IssuesAction::Update {
+                dir,
+                issue_ids,
+                board,
+                column,
+                priority,
+                title,
+                desc,
+                steps,
+                tags,
+                add_tag,
+                remove_tag,
+                target_ref,
+                clear_ref,
+                resolution,
+                clear_resolution,
+                json,
+            } => {
+                let bundle = load_workspace_bundle(&dir)?;
+                let ids: Vec<String> = issue_ids
+                    .iter()
+                    .flat_map(|raw| split_csv(Some(raw.as_str())))
+                    .collect();
+                if ids.is_empty() {
+                    anyhow::bail!("At least one issue ID is required");
+                }
+                let target_patch = if clear_ref {
+                    Some(None)
+                } else if let Some(ref raw_ref) = target_ref {
+                    if raw_ref.trim().is_empty() {
+                        Some(None)
+                    } else {
+                        match parse_cli_ref_target(raw_ref) {
+                            Some(t) => Some(Some(t)),
+                            None => anyhow::bail!(
+                                "Invalid --ref '{}'. Expected @diagram or @diagram#element",
+                                raw_ref
+                            ),
+                        }
+                    }
+                } else {
+                    None
+                };
+                let res_patch = if clear_resolution {
+                    Some(None)
+                } else {
+                    resolution.map(Some)
+                };
+                let base_patch = UpdateIssuePatch {
+                    title,
+                    board_id: board,
+                    column,
+                    priority,
+                    tags: tags.map(|raw| split_csv(Some(&raw))),
+                    add_tags: split_csv(add_tag.as_deref()),
+                    remove_tags: split_csv(remove_tag.as_deref()),
+                    description: desc,
+                    repro_steps: steps.map(Some),
+                    target: target_patch,
+                    resolution: res_patch,
+                };
+                let mut updated_items = Vec::with_capacity(ids.len());
+                for id in &ids {
+                    match update_issue(&dir, &bundle.ir, id, base_patch.clone())? {
+                        Some(updated) => updated_items.push(updated),
+                        None => anyhow::bail!("Issue '{}' not found", id),
+                    }
+                }
+                if json {
+                    if updated_items.len() == 1 {
+                        println!("{}", serde_json::to_string_pretty(&updated_items[0])?);
+                    } else {
+                        println!("{}", serde_json::to_string_pretty(&updated_items)?);
+                    }
+                } else {
+                    for u in &updated_items {
+                        println!(
+                            "Updated {} [{} | {} | {}] {}",
+                            u.id, u.board_id, u.column, u.priority, u.title
+                        );
+                    }
+                }
+                Ok(())
+            }
+            IssuesAction::Move {
+                dir,
+                column,
+                issue_ids,
+                resolution,
+                clear_resolution,
+                json,
+            } => {
+                let bundle = load_workspace_bundle(&dir)?;
+                let ids: Vec<String> = issue_ids
+                    .iter()
+                    .flat_map(|raw| split_csv(Some(raw.as_str())))
+                    .collect();
+                if ids.is_empty() {
+                    anyhow::bail!("At least one issue ID is required");
+                }
+                let res_patch = if clear_resolution {
+                    Some(None)
+                } else {
+                    resolution.map(Some)
+                };
+                let base_patch = UpdateIssuePatch {
+                    column: Some(column),
+                    resolution: res_patch,
+                    ..Default::default()
+                };
+                let mut updated_items = Vec::with_capacity(ids.len());
+                for id in &ids {
+                    match update_issue(&dir, &bundle.ir, id, base_patch.clone())? {
+                        Some(updated) => updated_items.push(updated),
+                        None => anyhow::bail!("Issue '{}' not found", id),
+                    }
+                }
+                if json {
+                    if updated_items.len() == 1 {
+                        println!("{}", serde_json::to_string_pretty(&updated_items[0])?);
+                    } else {
+                        println!("{}", serde_json::to_string_pretty(&updated_items)?);
+                    }
+                } else {
+                    for u in &updated_items {
+                        println!(
+                            "Moved {} -> {} [{} | {}] {}",
+                            u.id, u.column, u.board_id, u.priority, u.title
+                        );
+                    }
+                }
+                Ok(())
+            }
+            IssuesAction::Delete { dir, issue_id } => {
+                if delete_issue(&dir, &issue_id)? {
+                    println!("Deleted issue {}", issue_id);
+                    Ok(())
+                } else {
+                    anyhow::bail!("Issue '{}' not found in .arch/issues.json", issue_id)
+                }
+            }
+        },
+        Commands::Query {
+            dir,
+            list_tables: show_tables,
+            table,
+            id,
+            wheres,
+            status,
+            query,
+            select,
+            sort,
+            desc,
+            offset,
+            limit,
+            count,
+            stats,
+            all_branches,
+            json,
+        } => {
+            let bundle = load_workspace_bundle(&dir)?;
+            if show_tables {
+                let summaries = list_tables(&bundle);
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&summaries)?);
+                } else if summaries.is_empty() {
+                    println!("No tables found.");
+                } else {
+                    for t in summaries {
+                        println!(
+                            "[{}] {} ({}/{} rows) | cols: {}",
+                            t.id,
+                            t.title,
+                            t.active_rows,
+                            t.total_rows,
+                            t.columns.join(" | ")
+                        );
+                    }
+                }
+                return Ok(());
+            }
+
+            let parsed_wheres: Vec<WhereClause> = wheres
+                .iter()
+                .map(|w| WhereClause::parse(w))
+                .collect::<Result<_>>()?;
+            let filter = TableQueryFilter {
+                tables: split_csv(table.as_deref()),
+                row_ids: split_csv(id.as_deref()),
+                wheres: parsed_wheres,
+                statuses: split_csv(status.as_deref()),
+                query,
+                select: split_csv(select.as_deref()),
+                sort,
+                desc,
+                include_inactive: all_branches,
+                offset,
+                limit,
+            };
+
+            if let Some(ref group_col) = stats {
+                let st = compute_table_group_stats(&bundle, &filter, group_col);
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&st)?);
+                } else {
+                    println!("Group by '{}' (total {} rows):", st.column, st.total_rows);
+                    for (k, v) in st.groups {
+                        println!("  {k}: {v}");
+                    }
+                }
+                return Ok(());
+            }
+
+            let (rows, total) = query_table_rows(&bundle, &filter);
+            if count {
+                if json {
+                    println!("{}", serde_json::json!({ "count": total }));
+                } else {
+                    println!("{total}");
+                }
+            } else if json {
+                println!("{}", serde_json::to_string_pretty(&rows)?);
+            } else if rows.is_empty() {
+                println!("No matching rows found.");
+            } else {
+                for r in &rows {
+                    println!("[{}#{}] {}", r.table_id, r.row_id, r.cells.join(" | "));
+                }
+                if rows.len() < total {
+                    println!("-- showing {} of {} matched rows --", rows.len(), total);
+                }
             }
             Ok(())
         }
@@ -410,8 +1200,13 @@ async fn run_async_command(data_dir: PathBuf, cmd: Commands) -> Result<()> {
                         include_comments: true,
                         preset_name: active_preset,
                     };
-                    let export_bundle =
-                        build_export_bundle(&bundle.ir, &decisions, &bundle.comments, &opts);
+                    let export_bundle = build_export_bundle_with_issues(
+                        &bundle.ir,
+                        &decisions,
+                        &bundle.comments,
+                        &bundle.issues,
+                        &opts,
+                    );
                     let bytes = export_zip_bytes(&export_bundle)?;
                     let dest = out.unwrap_or_else(|| PathBuf::from(&export_bundle.zip_filename));
                     if let Some(parent) = dest.parent()
@@ -435,8 +1230,13 @@ async fn run_async_command(data_dir: PathBuf, cmd: Commands) -> Result<()> {
                         include_comments: true,
                         preset_name: active_preset,
                     };
-                    let export_bundle =
-                        build_export_bundle(&bundle.ir, &decisions, &bundle.comments, &opts);
+                    let export_bundle = build_export_bundle_with_issues(
+                        &bundle.ir,
+                        &decisions,
+                        &bundle.comments,
+                        &bundle.issues,
+                        &opts,
+                    );
                     let dest = out.unwrap_or_else(|| PathBuf::from(&export_bundle.root_dir_name));
                     write_export_dir(&export_bundle, &dest)?;
                     println!(
@@ -457,7 +1257,12 @@ async fn run_async_command(data_dir: PathBuf, cmd: Commands) -> Result<()> {
                     }
                 }
                 "md" => {
-                    let content = export_markdown(&bundle.ir, &decisions, &bundle.comments);
+                    let content = export_markdown_with_issues(
+                        &bundle.ir,
+                        &decisions,
+                        &bundle.comments,
+                        &bundle.issues,
+                    );
                     if let Some(path) = out {
                         fs::write(&path, content)?;
                         println!("Exported to {}", path.display());
@@ -480,6 +1285,24 @@ async fn run_async_command(data_dir: PathBuf, cmd: Commands) -> Result<()> {
             Ok(())
         }
         Commands::Gui { .. } | Commands::Dsl { .. } => unreachable!(),
+    }
+}
+
+fn parse_cli_ref_target(raw: &str) -> Option<RefTarget> {
+    let trimmed = raw.trim().trim_start_matches('@');
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some((diagram, elem)) = trimmed.split_once('#') {
+        Some(RefTarget {
+            diagram: diagram.trim().to_string(),
+            element: Some(elem.trim().to_string()).filter(|s| !s.is_empty()),
+        })
+    } else {
+        Some(RefTarget {
+            diagram: trimmed.to_string(),
+            element: None,
+        })
     }
 }
 

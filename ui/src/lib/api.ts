@@ -4,7 +4,9 @@ import type {
   DecisionValue,
   DiscoveredWorkspace,
   FsListResponse,
+  IssueEntry,
   RecentWorkspace,
+  RefTarget,
   ServerCapabilities,
   WorkspaceBundle,
   WorkspaceState,
@@ -33,11 +35,24 @@ export function isStandaloneMode(): boolean {
 export type { StandaloneSourceInfo };
 
 let localRuntimePromise: Promise<typeof import('./localRuntime')> | null = null;
+let loadedLocalRuntime: typeof import('./localRuntime') | null = null;
 function loadLocalRuntime(): Promise<typeof import('./localRuntime')> {
   if (!localRuntimePromise) {
-    localRuntimePromise = import('./localRuntime');
+    localRuntimePromise = import('./localRuntime').then((mod) => {
+      loadedLocalRuntime = mod;
+      return mod;
+    });
   }
   return localRuntimePromise;
+}
+
+/** 解析工作区受控媒体资产 URL：独立浏览器 WASM 模式走内存/Blob 映射，其余模式走相对 API 路径 */
+export function resolveWorkspaceAssetUrl(mount: string, relPath: string): string {
+  if (import.meta.env.VITE_ARCH_MODE === 'standalone') {
+    return loadedLocalRuntime?.resolveStandaloneAssetUrl(mount, relPath) ?? '';
+  }
+  const params = new URLSearchParams({ mount, path: relPath });
+  return `./api/workspace/asset?${params.toString()}`;
 }
 
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
@@ -171,6 +186,48 @@ export const archApi = {
       return rt.standaloneApi.deleteComment(id);
     }
     return request<{ deleted: boolean }>('DELETE', `/api/workspace/comments/${encodeURIComponent(id)}`);
+  },
+  addIssue: async (payload: {
+    boardId: string;
+    title: string;
+    column?: string;
+    priority?: string;
+    tags?: string[];
+    description?: string;
+    reproSteps?: string | null;
+    target?: RefTarget | null;
+  }) => {
+    if (import.meta.env.VITE_ARCH_MODE === 'standalone') {
+      const rt = await loadLocalRuntime();
+      return rt.standaloneApi.addIssue(payload);
+    }
+    return request<IssueEntry>('POST', '/api/workspace/issues', payload);
+  },
+  updateIssue: async (
+    id: string,
+    patch: {
+      title?: string;
+      column?: string;
+      priority?: string;
+      tags?: string[];
+      description?: string;
+      reproSteps?: string | null;
+      target?: RefTarget | null;
+      resolution?: string | null;
+    }
+  ) => {
+    if (import.meta.env.VITE_ARCH_MODE === 'standalone') {
+      const rt = await loadLocalRuntime();
+      return rt.standaloneApi.updateIssue(id, patch);
+    }
+    return request<IssueEntry>('PATCH', `/api/workspace/issues/${encodeURIComponent(id)}`, patch);
+  },
+  deleteIssue: async (id: string) => {
+    if (import.meta.env.VITE_ARCH_MODE === 'standalone') {
+      const rt = await loadLocalRuntime();
+      return rt.standaloneApi.deleteIssue(id);
+    }
+    return request<{ deleted: boolean }>('DELETE', `/api/workspace/issues/${encodeURIComponent(id)}`);
   },
   readSourceFile: async (path: string) => {
     if (import.meta.env.VITE_ARCH_MODE === 'standalone') {

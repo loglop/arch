@@ -1,5 +1,6 @@
 use crate::expr::ConditionExpr;
 use crate::layout::LayoutSpec;
+use crate::media::MediaRefIr;
 use crate::SourceSpan;
 use serde::{Deserialize, Serialize};
 
@@ -110,6 +111,10 @@ pub struct NodeIr {
     pub jira: Vec<String>,
     #[serde(default)]
     pub links: Vec<RefTarget>,
+    #[serde(default)]
+    pub media: Option<MediaRefIr>,
+    #[serde(default)]
+    pub audio: Option<MediaRefIr>,
     #[serde(default)]
     pub meta: Vec<NodeMetaItem>,
     #[serde(default)]
@@ -272,6 +277,11 @@ pub struct ErRelationIr {
 pub struct TimelineIr {
     pub id: String,
     pub title: String,
+    /// "time" (default, HH:MM 24h clock) | "stages" (discrete milestone/phase slots)
+    #[serde(default = "default_axis_kind")]
+    pub axis_kind: String,
+    #[serde(default)]
+    pub stages: Vec<String>,
     #[serde(default = "default_axis_start")]
     pub axis_start: String,
     #[serde(default = "default_axis_end")]
@@ -288,6 +298,10 @@ pub struct TimelineIr {
     pub layout: LayoutSpec,
     #[serde(default)]
     pub span: Option<SourceSpan>,
+}
+
+fn default_axis_kind() -> String {
+    "time".to_string()
 }
 
 fn default_axis_start() -> String {
@@ -419,23 +433,49 @@ impl DocIr {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ChartSourceRef {
+    /// "graph" | "table" | "board"
+    pub kind: String,
+    pub id: String,
+    #[serde(default)]
+    pub label: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DocChartSpec {
-    /// 图表语义类型："preset_compare" | "decision_breakdown"
+    /// 图表语义类型："preset_compare" | "decision_breakdown" | "status_summary" | "parity_overview"
     pub chart_kind: String,
-    /// 数据源图谱 ID（如 `graph(checkout_flow)` 中的 `checkout_flow`）
+    /// 数据源类型："graph" (默认) | "table" | "board"
+    #[serde(default = "default_chart_source_kind")]
+    pub source_kind: String,
+    /// 数据源 ID（对应 graph/table/board 的 id）
     pub source_graph: String,
-    /// 堆叠/统计维度使用的徽章顺序，为空时自动取已定义 weight 的徽章
+    /// 多源聚合配置（用于 `parity_overview`，可同时聚合多张 table 与 board）
+    #[serde(default)]
+    pub sources: Vec<ChartSourceRef>,
+    /// 视作“已完成/已对齐”的徽章列表（`parity_overview` 专用，为空时走默认集合）
+    #[serde(default)]
+    pub done_badges: Vec<String>,
+    /// 视作“部分完成/进行中”的徽章列表（`parity_overview` 专用，为空时走默认集合）
+    #[serde(default)]
+    pub partial_badges: Vec<String>,
+    /// 堆叠/统计维度使用的徽章或列顺序，为空时自动推演
     #[serde(default)]
     pub stack_by: Vec<String>,
     /// 可选基线预设名称，用于标注相对增量 (+Δ)
     #[serde(default)]
     pub baseline: Option<String>,
-    /// 可选单位标签（如 "工量分"），默认 "分"
+    /// 可选单位标签（如 "工量分" / "项"），默认 "分"
     #[serde(default)]
     pub unit: Option<String>,
     /// 可选图表高度（px）
     #[serde(default)]
     pub height: Option<u32>,
+}
+
+fn default_chart_source_kind() -> String {
+    "graph".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -522,4 +562,82 @@ pub struct ViewPanelIr {
 pub struct ViewTabRef {
     pub kind: String,
     pub target_id: String,
+}
+
+// ============================================================================
+// 6. Interactive Kanban Board (`board`)
+// ============================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BoardColumnIr {
+    pub id: String,
+    pub title: String,
+    /// "red" | "amber" | "green" | "blue" | "purple" | "crimson" | "slate" | "cyan"
+    #[serde(default = "default_board_col_color")]
+    pub color: String,
+    /// Marks this column as a closed/completed terminal state (excluded from open counts)
+    #[serde(default)]
+    pub terminal: bool,
+}
+
+fn default_board_col_color() -> String {
+    "slate".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BoardSeedItemIr {
+    pub id: String,
+    pub title: String,
+    pub column: String,
+    #[serde(default = "default_issue_priority")]
+    pub priority: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub repro_steps: Option<String>,
+    #[serde(default)]
+    pub target: Option<RefTarget>,
+    #[serde(default)]
+    pub when: Option<ConditionExpr>,
+    #[serde(default)]
+    pub span: Option<SourceSpan>,
+}
+
+fn default_issue_priority() -> String {
+    "P2".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BoardIr {
+    pub id: String,
+    pub title: String,
+    /// Semantic hint: "issue" | "bug" | "task"
+    #[serde(default = "default_board_kind")]
+    pub kind: String,
+    /// Auto-ID prefix for newly created items, e.g. "BUG" or "TASK"
+    #[serde(default = "default_board_prefix")]
+    pub prefix: String,
+    #[serde(default)]
+    pub columns: Vec<BoardColumnIr>,
+    #[serde(default)]
+    pub priorities: Vec<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub items: Vec<BoardSeedItemIr>,
+    #[serde(default)]
+    pub span: Option<SourceSpan>,
+}
+
+fn default_board_kind() -> String {
+    "issue".to_string()
+}
+
+fn default_board_prefix() -> String {
+    "ISS".to_string()
 }

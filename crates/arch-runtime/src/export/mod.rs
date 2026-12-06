@@ -3,7 +3,9 @@ pub mod html_shell;
 pub mod markdown;
 pub mod svg;
 
-use arch_ir::{CommentsStore, DecisionValue, WorkspaceIr};
+#[cfg(feature = "fs")]
+use arch_ir::parse_inline_media_refs;
+use arch_ir::{CommentsStore, DecisionValue, IssuesStore, WorkspaceIr};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -16,7 +18,7 @@ pub const DIR_ASSETS: &str = "assets";
 pub use archive::export_zip_bytes;
 #[cfg(feature = "fs")]
 pub use archive::write_export_dir;
-pub use markdown::export_single_markdown;
+pub use markdown::{export_single_markdown, export_single_markdown_with_issues};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -136,6 +138,17 @@ pub fn build_export_bundle(
     comments: &CommentsStore,
     opts: &ExportOptions,
 ) -> ExportBundle {
+    build_export_bundle_with_issues(ir, decisions, comments, &IssuesStore::default(), opts)
+}
+
+/// Build export bundle including live sidecar board issues from `.arch/issues.json`.
+pub fn build_export_bundle_with_issues(
+    ir: &WorkspaceIr,
+    decisions: &BTreeMap<String, DecisionValue>,
+    comments: &CommentsStore,
+    issues: &IssuesStore,
+    opts: &ExportOptions,
+) -> ExportBundle {
     let slug = sanitize_slug(&ir.meta.title);
     let root_dir_name = format!("{slug}-export");
     let zip_filename = format!("{slug}-export.zip");
@@ -194,6 +207,15 @@ pub fn build_export_bundle(
             DiagramRoute {
                 title: d.title.clone(),
                 rel_md_path: format!("{DIR_DOCS}/{}.md", d.id),
+            },
+        );
+    }
+    for bd in &ir.boards {
+        routes.insert(
+            bd.id.clone(),
+            DiagramRoute {
+                title: bd.title.clone(),
+                rel_md_path: format!("{DIR_DOCS}/{}.md", bd.id),
             },
         );
     }
@@ -335,7 +357,7 @@ pub fn build_export_bundle(
             items,
         });
     }
-    if !ir.tables.is_empty() || !ir.docs.is_empty() {
+    if !ir.tables.is_empty() || !ir.docs.is_empty() || !ir.boards.is_empty() {
         let mut items = Vec::new();
         for tb in &ir.tables {
             items.push(ExportNavItem {
@@ -343,6 +365,15 @@ pub fn build_export_bundle(
                 kind: "table".into(),
                 title: tb.title.clone(),
                 path: format!("{DIR_DOCS}/{}.md", tb.id),
+                has_svg: false,
+            });
+        }
+        for bd in &ir.boards {
+            items.push(ExportNavItem {
+                id: bd.id.clone(),
+                kind: "board".into(),
+                title: bd.title.clone(),
+                path: format!("{DIR_DOCS}/{}.md", bd.id),
                 has_svg: false,
             });
         }
@@ -366,6 +397,7 @@ pub fn build_export_bundle(
         ir,
         decisions,
         comments,
+        issues,
         routes: &routes,
         rendered_svgs: &rendered_svgs,
         nav_groups: &nav_groups,
@@ -395,6 +427,10 @@ pub fn build_export_bundle(
     for tb in &ir.tables {
         let p = format!("{DIR_DOCS}/{}.md", tb.id);
         md_files.push((p.clone(), markdown::render_table_md(&ctx, tb, &p)));
+    }
+    for bd in &ir.boards {
+        let p = format!("{DIR_DOCS}/{}.md", bd.id);
+        md_files.push((p.clone(), markdown::render_board_md(&ctx, bd, &p)));
     }
     for d in &ir.docs {
         let p = format!("{DIR_DOCS}/{}.md", d.id);
@@ -429,6 +465,56 @@ pub fn build_export_bundle(
         });
     }
     files.extend(svg_files);
+
+    // 6. Deduplicated static media asset packaging (only referenced assets under declared mounts when include_svg is enabled)
+    #[cfg(feature = "fs")]
+    if opts.include_svg && !ir.meta.assets.is_empty() && !ir.workspace_dir.is_empty() {
+        let ws_dir = std::path::Path::new(&ir.workspace_dir);
+        if ws_dir.is_dir() {
+            let mut referenced: BTreeSet<(String, String)> = BTreeSet::new();
+            for g in &ir.graphs {
+                for n in &g.nodes {
+                    if let Some(m) = &n.media {
+                        referenced.insert((m.mount.clone(), m.path.clone()));
+                    }
+                    if let Some(a) = &n.audio {
+                        referenced.insert((a.mount.clone(), a.path.clone()));
+                    }
+                }
+            }
+            for tb in &ir.tables {
+                for r in &tb.rows {
+                    for cell in &r.cells {
+                        for m in parse_inline_media_refs(cell) {
+                            referenced.insert((m.mount, m.path));
+                        }
+                    }
+                }
+            }
+            for d in &ir.docs {
+                d.visit_blocks(&mut |b| {
+                    for m in parse_inline_media_refs(&b.content) {
+                        referenced.insert((m.mount, m.path));
+                    }
+                });
+            }
+            for (mount, rel_path) in referenced {
+                if let Some(mount_rel) = ir.meta.assets.get(&mount)
+                    && let Ok(canon_mount) = std::fs::canonicalize(ws_dir.join(mount_rel))
+                    && let Ok(canon_target) = std::fs::canonicalize(canon_mount.join(&rel_path))
+                    && canon_target.starts_with(&canon_mount)
+                    && canon_target.is_file()
+                    && let Ok(bytes) = std::fs::read(&canon_target)
+                {
+                    files.push(ExportFile {
+                        rel_path: format!("{DIR_ASSETS}/media/{mount}/{rel_path}"),
+                        content: bytes,
+                        is_markdown: false,
+                    });
+                }
+            }
+        }
+    }
 
     let total_files = files.len();
     ExportBundle {

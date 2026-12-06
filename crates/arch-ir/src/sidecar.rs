@@ -1,3 +1,4 @@
+use crate::diagrams::RefTarget;
 use crate::expr::DecisionValue;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -142,6 +143,55 @@ pub struct CommentResolution {
     pub resolved_at: String,
     #[serde(default)]
     pub note: Option<String>,
+}
+
+/// Persisted in `<workspace>/.arch/issues.json`.
+/// Stores interactive kanban cards (bugs, tasks, tracking items) created/updated via UI or `arch issues`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IssuesStore {
+    #[serde(default = "default_schema_version")]
+    pub schema_version: u32,
+    #[serde(default)]
+    pub issues: Vec<IssueEntry>,
+}
+
+impl Default for IssuesStore {
+    fn default() -> Self {
+        Self {
+            schema_version: 1,
+            issues: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IssueEntry {
+    pub id: String,
+    pub board_id: String,
+    pub title: String,
+    pub column: String,
+    #[serde(default = "default_priority")]
+    pub priority: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub repro_steps: Option<String>,
+    #[serde(default)]
+    pub target: Option<RefTarget>,
+    #[serde(default)]
+    pub author: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+    #[serde(default)]
+    pub resolution: Option<String>,
+}
+
+fn default_priority() -> String {
+    "P2".to_string()
 }
 
 #[cfg(test)]

@@ -3,8 +3,9 @@ pub mod export;
 #[cfg(feature = "fs")]
 pub use export::write_export_dir;
 pub use export::{
-    build_export_bundle, export_zip_bytes, sanitize_slug, ExportBundle, ExportFile, ExportNavGroup,
-    ExportNavItem, ExportOptions, ExportStats,
+    build_export_bundle, build_export_bundle_with_issues, export_single_markdown_with_issues,
+    export_zip_bytes, sanitize_slug, ExportBundle, ExportFile, ExportNavGroup, ExportNavItem,
+    ExportOptions, ExportStats,
 };
 
 #[cfg(feature = "fs")]
@@ -14,8 +15,8 @@ use arch_compiler::compile_workspace_dir;
 #[cfg(feature = "fs")]
 use arch_ir::CommentResolution;
 use arch_ir::{
-    CommentEntry, CommentTarget, CommentsStore, DecisionValue, MetricSpecIr, SourceSpan,
-    WorkspaceIr, WorkspaceState,
+    BoardIr, CommentEntry, CommentTarget, CommentsStore, DecisionValue, IssueEntry, IssuesStore,
+    MetricSpecIr, RefTarget, SourceSpan, WorkspaceIr, WorkspaceState,
 };
 #[cfg(feature = "fs")]
 use chrono::Utc;
@@ -65,6 +66,8 @@ pub struct WorkspaceBundle {
     pub ir: WorkspaceIr,
     pub state: WorkspaceState,
     pub comments: CommentsStore,
+    #[serde(default)]
+    pub issues: IssuesStore,
     pub metrics: BTreeMap<String, Vec<ComputedMetric>>,
 }
 
@@ -139,12 +142,14 @@ pub fn load_workspace_bundle(ws_dir: &Path) -> Result<WorkspaceBundle> {
         state.active_view = ir.views.first().map(|v| v.id.clone());
     }
     let comments = load_sidecar::<CommentsStore>(ws_dir, "comments.json").unwrap_or_default();
-    let metrics = compute_all_view_metrics(&ir, &state.decisions);
+    let issues = load_sidecar::<IssuesStore>(ws_dir, "issues.json").unwrap_or_default();
+    let metrics = compute_all_view_metrics_with_issues(&ir, &state.decisions, &issues);
 
     Ok(WorkspaceBundle {
         ir,
         state,
         comments,
+        issues,
         metrics,
     })
 }
@@ -157,6 +162,319 @@ pub fn save_state(ws_dir: &Path, state: &WorkspaceState) -> Result<()> {
 #[cfg(feature = "fs")]
 pub fn save_comments(ws_dir: &Path, store: &CommentsStore) -> Result<()> {
     save_sidecar(ws_dir, "comments.json", store)
+}
+
+#[cfg(feature = "fs")]
+pub fn save_issues(ws_dir: &Path, store: &IssuesStore) -> Result<()> {
+    save_sidecar(ws_dir, "issues.json", store)
+}
+
+/// Merge declarative DSL seed items in a `BoardIr` with live sidecar entries in `.arch/issues.json`.
+/// Any sidecar entry with the same `id` overrides the seed item; new sidecar entries are appended.
+pub fn effective_board_issues(
+    board: &BoardIr,
+    store: &IssuesStore,
+    decisions: &BTreeMap<String, DecisionValue>,
+) -> Vec<IssueEntry> {
+    let mut by_id: BTreeMap<String, IssueEntry> = BTreeMap::new();
+    let mut order: Vec<String> = Vec::new();
+    for seed in &board.items {
+        if !seed.when.as_ref().is_none_or(|w| w.evaluate(decisions)) {
+            continue;
+        }
+        order.push(seed.id.clone());
+        by_id.insert(
+            seed.id.clone(),
+            IssueEntry {
+                id: seed.id.clone(),
+                board_id: board.id.clone(),
+                title: seed.title.clone(),
+                column: seed.column.clone(),
+                priority: seed.priority.clone(),
+                tags: seed.tags.clone(),
+                description: seed.description.clone(),
+                repro_steps: seed.repro_steps.clone(),
+                target: seed.target.clone(),
+                author: None,
+                created_at: String::new(),
+                updated_at: String::new(),
+                resolution: None,
+            },
+        );
+    }
+    for entry in &store.issues {
+        if entry.board_id != board.id {
+            continue;
+        }
+        if !by_id.contains_key(&entry.id) {
+            order.push(entry.id.clone());
+        }
+        by_id.insert(entry.id.clone(), entry.clone());
+    }
+    order
+        .into_iter()
+        .filter_map(|id| by_id.remove(&id))
+        .collect()
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct CreateIssueInput {
+    pub board_id: String,
+    pub title: String,
+    pub column: Option<String>,
+    pub priority: Option<String>,
+    pub tags: Vec<String>,
+    pub description: String,
+    pub repro_steps: Option<String>,
+    pub target: Option<RefTarget>,
+    pub author: Option<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct UpdateIssuePatch {
+    pub title: Option<String>,
+    pub board_id: Option<String>,
+    pub column: Option<String>,
+    pub priority: Option<String>,
+    pub tags: Option<Vec<String>>,
+    pub add_tags: Vec<String>,
+    pub remove_tags: Vec<String>,
+    pub description: Option<String>,
+    pub repro_steps: Option<Option<String>>,
+    pub target: Option<Option<RefTarget>>,
+    pub resolution: Option<Option<String>>,
+}
+
+#[cfg(feature = "fs")]
+fn next_issue_id(prefix: &str, existing: &[IssueEntry], seed_ids: &[String]) -> String {
+    let norm_prefix = if prefix.trim().is_empty() {
+        "ISS"
+    } else {
+        prefix.trim()
+    };
+    let head = format!("{norm_prefix}-");
+    let mut max_num: u32 = 0;
+    for id in existing.iter().map(|i| i.id.as_str()).chain(seed_ids.iter().map(|s| s.as_str())) {
+        if let Some(rest) = id.strip_prefix(&head)
+            && let Ok(n) = rest.parse::<u32>()
+        {
+            max_num = max_num.max(n);
+        }
+    }
+    format!("{norm_prefix}-{:03}", max_num + 1)
+}
+
+#[cfg(feature = "fs")]
+fn resolve_board_column(ir: &WorkspaceIr, board_id: &str, col: &str) -> Result<String> {
+    let Some(board) = ir
+        .boards
+        .iter()
+        .find(|b| b.id.eq_ignore_ascii_case(board_id))
+    else {
+        return Ok(col.to_string());
+    };
+    if board.columns.is_empty() {
+        return Ok(col.to_string());
+    }
+    if let Some(found) = board
+        .columns
+        .iter()
+        .find(|c| c.id.eq_ignore_ascii_case(col))
+    {
+        return Ok(found.id.clone());
+    }
+    let avail: Vec<&str> = board.columns.iter().map(|c| c.id.as_str()).collect();
+    anyhow::bail!(
+        "Invalid column '{}' for board '{}'. Available columns: {}",
+        col,
+        board.id,
+        avail.join(", ")
+    );
+}
+
+#[cfg(feature = "fs")]
+pub fn add_issue(ws_dir: &Path, ir: &WorkspaceIr, input: CreateIssueInput) -> Result<IssueEntry> {
+    let mut store = load_sidecar_strict::<IssuesStore>(ws_dir, "issues.json")?.unwrap_or_default();
+    let board = ir
+        .boards
+        .iter()
+        .find(|b| b.id.eq_ignore_ascii_case(&input.board_id))
+        .or_else(|| ir.boards.first());
+    let board_id = board
+        .map(|b| b.id.clone())
+        .unwrap_or_else(|| input.board_id.clone());
+    let default_col = board
+        .and_then(|b| b.columns.first().map(|c| c.id.clone()))
+        .unwrap_or_else(|| "open".into());
+    let column = match input.column {
+        Some(c) => resolve_board_column(ir, &board_id, &c)?,
+        None => default_col,
+    };
+    let prefix = board.map(|b| b.prefix.as_str()).unwrap_or("ISS");
+    let seed_ids: Vec<String> = board
+        .map(|b| b.items.iter().map(|i| i.id.clone()).collect())
+        .unwrap_or_default();
+    let id = next_issue_id(prefix, &store.issues, &seed_ids);
+    let now = Utc::now().to_rfc3339();
+    let entry = IssueEntry {
+        id,
+        board_id,
+        title: input.title,
+        column,
+        priority: input.priority.unwrap_or_else(|| "P2".into()),
+        tags: input.tags,
+        description: input.description,
+        repro_steps: input.repro_steps,
+        target: input.target,
+        author: input.author,
+        created_at: now.clone(),
+        updated_at: now,
+        resolution: None,
+    };
+    store.issues.push(entry.clone());
+    save_issues(ws_dir, &store)?;
+    Ok(entry)
+}
+
+#[cfg(feature = "fs")]
+pub fn update_issue(
+    ws_dir: &Path,
+    ir: &WorkspaceIr,
+    issue_id: &str,
+    patch: UpdateIssuePatch,
+) -> Result<Option<IssueEntry>> {
+    let mut store = load_sidecar_strict::<IssuesStore>(ws_dir, "issues.json")?.unwrap_or_default();
+    let now = Utc::now().to_rfc3339();
+    let mut idx = store
+        .issues
+        .iter()
+        .position(|i| i.id.eq_ignore_ascii_case(issue_id));
+    if idx.is_none() {
+        // Materialize DSL seed item into sidecar on first edit/move
+        for b in &ir.boards {
+            if let Some(seed) = b
+                .items
+                .iter()
+                .find(|it| it.id.eq_ignore_ascii_case(issue_id))
+            {
+                store.issues.push(IssueEntry {
+                    id: seed.id.clone(),
+                    board_id: b.id.clone(),
+                    title: seed.title.clone(),
+                    column: seed.column.clone(),
+                    priority: seed.priority.clone(),
+                    tags: seed.tags.clone(),
+                    description: seed.description.clone(),
+                    repro_steps: seed.repro_steps.clone(),
+                    target: seed.target.clone(),
+                    author: None,
+                    created_at: now.clone(),
+                    updated_at: now.clone(),
+                    resolution: None,
+                });
+                idx = Some(store.issues.len() - 1);
+                break;
+            }
+        }
+    }
+    let Some(i) = idx else {
+        return Ok(None);
+    };
+
+    // 校验跨看板迁移与目标列合法性（防止拼写错误将卡片送入幽灵列）
+    let mut target_board_id = store.issues[i].board_id.clone();
+    let mut board_changed = false;
+    if let Some(ref bid) = patch.board_id {
+        if let Some(found_board) = ir.boards.iter().find(|b| b.id.eq_ignore_ascii_case(bid)) {
+            if !found_board.id.eq_ignore_ascii_case(&target_board_id) {
+                board_changed = true;
+            }
+            target_board_id = found_board.id.clone();
+        } else {
+            let avail: Vec<&str> = ir.boards.iter().map(|b| b.id.as_str()).collect();
+            anyhow::bail!(
+                "Invalid board '{}'. Available boards: {}",
+                bid,
+                avail.join(", ")
+            );
+        }
+    }
+
+    let resolved_column = if let Some(ref c) = patch.column {
+        Some(resolve_board_column(ir, &target_board_id, c)?)
+    } else if board_changed {
+        // 切换看板但未显式指定列时，若原列在新看板不存在则回落至新看板首列
+        let cur_col = &store.issues[i].column;
+        if resolve_board_column(ir, &target_board_id, cur_col).is_err() {
+            ir.boards
+                .iter()
+                .find(|b| b.id == target_board_id)
+                .and_then(|b| b.columns.first().map(|c| c.id.clone()))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    let item = &mut store.issues[i];
+    item.board_id = target_board_id;
+    if let Some(t) = patch.title {
+        item.title = t;
+    }
+    if let Some(c) = resolved_column {
+        item.column = c;
+    }
+    if let Some(p) = patch.priority {
+        item.priority = p;
+    }
+    if let Some(tags) = patch.tags {
+        item.tags = tags;
+    }
+    for tag in patch.add_tags {
+        let t = tag.trim();
+        if !t.is_empty() && !item.tags.iter().any(|x| x.eq_ignore_ascii_case(t)) {
+            item.tags.push(t.to_string());
+        }
+    }
+    if !patch.remove_tags.is_empty() {
+        item.tags.retain(|existing| {
+            !patch
+                .remove_tags
+                .iter()
+                .any(|rem| existing.eq_ignore_ascii_case(rem.trim()))
+        });
+    }
+    if let Some(d) = patch.description {
+        item.description = d;
+    }
+    if let Some(steps) = patch.repro_steps {
+        item.repro_steps = steps;
+    }
+    if let Some(target) = patch.target {
+        item.target = target;
+    }
+    if let Some(res) = patch.resolution {
+        item.resolution = res;
+    }
+    item.updated_at = now;
+    let updated = item.clone();
+    save_issues(ws_dir, &store)?;
+    Ok(Some(updated))
+}
+
+#[cfg(feature = "fs")]
+pub fn delete_issue(ws_dir: &Path, issue_id: &str) -> Result<bool> {
+    let mut store = load_sidecar_strict::<IssuesStore>(ws_dir, "issues.json")?.unwrap_or_default();
+    let before = store.issues.len();
+    store
+        .issues
+        .retain(|i| !i.id.eq_ignore_ascii_case(issue_id));
+    if store.issues.len() != before {
+        save_issues(ws_dir, &store)?;
+        return Ok(true);
+    }
+    Ok(false)
 }
 
 #[cfg(feature = "fs")]
@@ -194,7 +512,7 @@ pub fn update_comment(
     let mut store = load_sidecar_strict::<CommentsStore>(ws_dir, "comments.json")?.unwrap_or_default();
     let mut found = None;
     for c in &mut store.comments {
-        if c.id == comment_id {
+        if c.id.eq_ignore_ascii_case(comment_id) {
             if let Some(b) = body {
                 c.body = b;
             }
@@ -345,6 +663,14 @@ pub fn compute_all_view_metrics(
     ir: &WorkspaceIr,
     decisions: &BTreeMap<String, DecisionValue>,
 ) -> BTreeMap<String, Vec<ComputedMetric>> {
+    compute_all_view_metrics_with_issues(ir, decisions, &IssuesStore::default())
+}
+
+pub fn compute_all_view_metrics_with_issues(
+    ir: &WorkspaceIr,
+    decisions: &BTreeMap<String, DecisionValue>,
+    issues: &IssuesStore,
+) -> BTreeMap<String, Vec<ComputedMetric>> {
     let mut out = BTreeMap::new();
     for view in &ir.views {
         let vals = view
@@ -352,7 +678,7 @@ pub fn compute_all_view_metrics(
             .iter()
             .map(|m| ComputedMetric {
                 label: m.label.clone(),
-                value: eval_metric(ir, m, decisions),
+                value: eval_metric(ir, m, decisions, issues),
             })
             .collect();
         out.insert(view.id.clone(), vals);
@@ -364,6 +690,7 @@ fn eval_metric(
     ir: &WorkspaceIr,
     m: &MetricSpecIr,
     decisions: &BTreeMap<String, DecisionValue>,
+    issues: &IssuesStore,
 ) -> usize {
     match m.target.as_str() {
         "decisions" => ir
@@ -400,6 +727,39 @@ fn eval_metric(
             t.rows
                 .iter()
                 .filter(|r| r.when.as_ref().is_none_or(|w| w.evaluate(decisions)))
+                .filter(|r| match (m.filter_field.as_deref(), m.filter_value.as_deref()) {
+                    (Some("badge"), Some(v)) => {
+                        let token = format!("[{v}]");
+                        r.cells.iter().any(|c| c.contains(&token))
+                    }
+                    _ => true,
+                })
+                .count()
+        }
+        "items" | "issues" => {
+            let b_opt = m
+                .diagram_id
+                .as_deref()
+                .and_then(|id| ir.boards.iter().find(|b| b.id == id))
+                .or_else(|| ir.boards.first());
+            let Some(b) = b_opt else { return 0 };
+            let effective = effective_board_issues(b, issues, decisions);
+            effective
+                .iter()
+                .filter(|it| match (m.filter_field.as_deref(), m.filter_value.as_deref()) {
+                    (Some("column") | Some("status"), Some(v)) => it.column == v,
+                    (Some("priority") | Some("severity"), Some(v)) => it.priority == v,
+                    (Some("tag"), Some(v)) => it.tags.iter().any(|t| t == v),
+                    (Some("open"), Some(v)) => {
+                        let is_terminal = b
+                            .columns
+                            .iter()
+                            .find(|c| c.id == it.column)
+                            .is_some_and(|c| c.terminal);
+                        if v == "true" { !is_terminal } else { is_terminal }
+                    }
+                    _ => true,
+                })
                 .count()
         }
         _ => 0,
@@ -412,6 +772,15 @@ pub fn export_markdown(
     comments: &CommentsStore,
 ) -> String {
     export::export_single_markdown(ir, decisions, comments)
+}
+
+pub fn export_markdown_with_issues(
+    ir: &WorkspaceIr,
+    decisions: &BTreeMap<String, DecisionValue>,
+    comments: &CommentsStore,
+    issues: &IssuesStore,
+) -> String {
+    export::export_single_markdown_with_issues(ir, decisions, comments, issues)
 }
 
 #[cfg(feature = "fs")]
@@ -479,6 +848,142 @@ mod tests {
         assert!(err.to_string().contains("Failed to parse"));
         assert_eq!(fs::read_to_string(&comments_path).unwrap(), broken);
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn board_issues_lifecycle_and_metrics_work() {
+        let dir = std::env::temp_dir().join(format!("arch_board_test_{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("workspace.arch"),
+            r#"
+workspace "Board Test" {
+  badge Done { color: green }
+  badge Todo { color: amber }
+}
+board bug_board "Bug Board" {
+  kind: bug
+  prefix: "BUG"
+  columns {
+    open "Open" { color: red }
+    done "Done" { color: green, terminal: true }
+  }
+  item BUG-001 "Seed bug" {
+    column: open
+    priority: P1
+    tags: [ui]
+  }
+}
+table progress "Progress" {
+  columns: [Item, Status]
+  | Task A | [Done] | #T1
+  | Task B | [Todo] | #T2
+}
+view main "Main" {
+  metrics {
+    "Open Bugs" = count(bug_board.items where open == true)
+    "Done Tasks" = count(progress.active_rows where badge == Done)
+  }
+  layout: grid(cols: "1fr", gap: 12) {
+    panel board(bug_board) { at: [1, 1] }
+  }
+}
+"#,
+        )
+        .unwrap();
+
+        let bundle = load_workspace_bundle(&dir).unwrap();
+        assert!(!bundle.ir.has_errors(), "diags: {:?}", bundle.ir.diagnostics);
+        assert_eq!(bundle.metrics["main"][0].value, 1);
+        assert_eq!(bundle.metrics["main"][1].value, 1);
+
+        let created = add_issue(
+            &dir,
+            &bundle.ir,
+            CreateIssueInput {
+                board_id: "bug_board".into(),
+                title: "Runtime crash".into(),
+                column: None,
+                priority: Some("P0".into()),
+                tags: vec!["core".into()],
+                description: "Details".into(),
+                repro_steps: Some("Step 1".into()),
+                target: None,
+                author: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(created.id, "BUG-002");
+
+        let bundle2 = load_workspace_bundle(&dir).unwrap();
+        assert_eq!(bundle2.metrics["main"][0].value, 2);
+
+        let moved = update_issue(
+            &dir,
+            &bundle2.ir,
+            "BUG-001",
+            UpdateIssuePatch {
+                column: Some("done".into()),
+                resolution: Some(Some("Fixed".into())),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(moved.column, "done");
+
+        let bundle3 = load_workspace_bundle(&dir).unwrap();
+        assert_eq!(bundle3.metrics["main"][0].value, 1);
+
+        // 非法列名应直接拦截报错（防止卡片落入幽灵列）
+        let bad_col = update_issue(
+            &dir,
+            &bundle3.ir,
+            "bug-002",
+            UpdateIssuePatch {
+                column: Some("ghost_col".into()),
+                ..Default::default()
+            },
+        );
+        assert!(bad_col.is_err());
+
+        // 大小写不敏感匹配 + 增量标签增删 + 清除结论
+        let tagged = update_issue(
+            &dir,
+            &bundle3.ir,
+            "bug-002",
+            UpdateIssuePatch {
+                add_tags: vec!["ui".into(), "CORE".into()],
+                remove_tags: vec!["core".into()],
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(tagged.tags, vec!["ui".to_string()]);
+
+        // 评审评论 resolve -> reopen 双向状态切换
+        let cmt = add_comment(
+            &dir,
+            CommentTarget::Decision { id: "d1".into() },
+            "Need check".into(),
+            Some("tester".into()),
+            BTreeMap::new(),
+        )
+        .unwrap();
+        let resolved = update_comment(&dir, &cmt.id, Some("resolved".into()), None, Some("ok".into()))
+            .unwrap()
+            .unwrap();
+        assert_eq!(resolved.status, "resolved");
+        assert!(resolved.resolution.is_some());
+        let reopened = update_comment(&dir, &cmt.id.to_uppercase(), Some("open".into()), None, None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(reopened.status, "open");
+        assert!(reopened.resolution.is_none());
+
+        assert!(delete_issue(&dir, "bug-002").unwrap());
         let _ = fs::remove_dir_all(&dir);
     }
 }

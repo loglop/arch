@@ -1,8 +1,9 @@
 use crate::lexer::TokenKind;
 use crate::parser_helpers::Parser;
 use arch_ir::{
-    BadgeDef, ChoiceGroupIr, ConditionExpr, DecisionDef, DecisionOption, EdgeIr, GraphIr, GroupIr,
-    NodeChoiceMeta, NodeIr, NodeMetaItem, PresetDef, WorkspaceIr,
+    parse_single_media_ref, BadgeDef, ChoiceGroupIr, ConditionExpr, DecisionDef, DecisionOption,
+    EdgeIr, GraphIr, GroupIr, MediaRefIr, NodeChoiceMeta, NodeIr, NodeMetaItem, PresetDef,
+    WorkspaceIr,
 };
 
 impl<'a> Parser<'a> {
@@ -46,6 +47,10 @@ impl<'a> Parser<'a> {
                 if let Some(d) = self.parse_doc_block() {
                     ir.docs.push(d);
                 }
+            } else if self.eat_ident("board") {
+                if let Some(b) = self.parse_board_block() {
+                    ir.boards.push(b);
+                }
             } else if self.eat_ident("view") {
                 if let Some(v) = self.parse_view_block() {
                     ir.views.push(v);
@@ -77,6 +82,13 @@ impl<'a> Parser<'a> {
             } else if self.eat_ident("description") {
                 self.eat(&TokenKind::Colon);
                 ir.meta.description = self.expect_string();
+            } else if self.eat_ident("asset") {
+                if let Some(alias) = self.expect_ident_or_string() {
+                    self.eat(&TokenKind::Colon);
+                    if let Some(rel_path) = self.expect_string() {
+                        ir.meta.assets.insert(alias, rel_path);
+                    }
+                }
             } else if self.eat_ident("badge") {
                 if let Some(name) = self.expect_ident_or_string() {
                     let mut def = BadgeDef {
@@ -627,6 +639,8 @@ impl<'a> Parser<'a> {
             code: Vec::new(),
             jira: Vec::new(),
             links: Vec::new(),
+            media: None,
+            audio: None,
             meta: Default::default(),
             when: active_when.cloned(),
             choice: active_choice.cloned(),
@@ -667,6 +681,8 @@ impl<'a> Parser<'a> {
                     "code" => node.code = self.parse_string_or_ident_list(),
                     "jira" => node.jira = self.parse_string_or_ident_list(),
                     "link" | "links" => node.links = self.parse_ref_list(),
+                    "media" => node.media = self.parse_media_ref_value(),
+                    "audio" => node.audio = self.parse_media_ref_value(),
                     "meta" => {
                         self.skip_newlines();
                         if self.expect(&TokenKind::LBrace, "'{' after meta") {
@@ -699,6 +715,54 @@ impl<'a> Parser<'a> {
             }
         }
         Some(node)
+    }
+
+    fn parse_media_ref_value(&mut self) -> Option<MediaRefIr> {
+        if matches!(self.peek().kind, TokenKind::String(_)) {
+            let s = self.expect_string()?;
+            let parsed = parse_single_media_ref(&s);
+            if parsed.is_none() {
+                self.error_here(format!(
+                    "Invalid media reference string '{}'; expected @img(mount, \"path\", ...) or @audio(mount, \"path\")",
+                    s
+                ));
+            }
+            return parsed;
+        }
+        if matches!(self.peek().kind, TokenKind::At) {
+            let start_off = self.peek().offset;
+            self.advance(); // '@'
+            let _fn_name = self.expect_ident()?;
+            if !self.expect(&TokenKind::LParen, "'(' in @img/@audio") {
+                return None;
+            }
+            let mut depth = 1usize;
+            let mut end_off = self.src.len();
+            while depth > 0 && !matches!(self.peek().kind, TokenKind::Eof) {
+                let tok = self.advance();
+                match tok.kind {
+                    TokenKind::LParen => depth += 1,
+                    TokenKind::RParen => {
+                        depth -= 1;
+                        if depth == 0 {
+                            end_off = (tok.offset + 1).min(self.src.len());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let raw = self.src.get(start_off..end_off).unwrap_or("");
+            let parsed = parse_single_media_ref(raw);
+            if parsed.is_none() {
+                self.error_here(format!(
+                    "Invalid media expression '{}'; expected @img(mount, \"path\", ...) or @audio(mount, \"path\")",
+                    raw
+                ));
+            }
+            return parsed;
+        }
+        self.error_here("Expected @img(...) or @audio(...) expression");
+        None
     }
 
     fn skip_brace_block(&mut self) {

@@ -1,7 +1,8 @@
 use super::{svg, DiagramRoute, ExportNavGroup, ExportOptions, DIR_ASSETS};
+use crate::effective_board_issues;
 use arch_ir::{
-    CommentEntry, CommentTarget, CommentsStore, DecisionValue, DocBlockIr, DocIr, ErIr, GraphIr,
-    RefTarget, SequenceIr, TableIr, TimelineIr, WorkspaceIr,
+    BoardIr, CommentEntry, CommentTarget, CommentsStore, DecisionValue, DocBlockIr, DocIr, ErIr,
+    GraphIr, IssuesStore, RefTarget, SequenceIr, TableIr, TimelineIr, WorkspaceIr,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -9,6 +10,7 @@ pub(crate) struct MarkdownContext<'a> {
     pub ir: &'a WorkspaceIr,
     pub decisions: &'a BTreeMap<String, DecisionValue>,
     pub comments: &'a CommentsStore,
+    pub issues: &'a IssuesStore,
     pub routes: &'a BTreeMap<String, DiagramRoute>,
     pub rendered_svgs: &'a BTreeSet<String>,
     pub nav_groups: &'a [ExportNavGroup],
@@ -1068,11 +1070,86 @@ pub(crate) fn render_doc_md(ctx: &MarkdownContext<'_>, doc: &DocIr, from_file: &
     md
 }
 
+pub(crate) fn render_board_md(ctx: &MarkdownContext<'_>, board: &BoardIr, from_file: &str) -> String {
+    let mut md = String::new();
+    md.push_str(&format!("# {}\n\n", board.title));
+    let items = effective_board_issues(board, ctx.issues, ctx.decisions);
+    if items.is_empty() {
+        md.push_str("_当前看板暂无条目。_\n\n");
+        return md;
+    }
+
+    for col in &board.columns {
+        let col_items: Vec<_> = items.iter().filter(|it| it.column == col.id).collect();
+        md.push_str(&format!("## {} ({})\n\n", col.title, col_items.len()));
+        if col_items.is_empty() {
+            md.push_str("_无条目_\n\n");
+            continue;
+        }
+        md.push_str("| 编号 | 优先级 | 标题 | 标签 | 关联 | 说明 / 处理结论 |\n");
+        md.push_str("| --- | --- | --- | --- | --- | --- |\n");
+        for it in col_items {
+            let tags = if it.tags.is_empty() {
+                "-".to_string()
+            } else {
+                it.tags.join(", ")
+            };
+            let target_str = it
+                .target
+                .as_ref()
+                .map(|r| format_ref_link(ctx, r, from_file))
+                .unwrap_or_else(|| "-".into());
+            let mut detail = it.description.clone();
+            if let Some(steps) = &it.repro_steps
+                && !steps.trim().is_empty()
+            {
+                if !detail.is_empty() {
+                    detail.push_str(" · ");
+                }
+                detail.push_str("复现: ");
+                detail.push_str(steps.trim());
+            }
+            if let Some(res) = &it.resolution
+                && !res.trim().is_empty()
+            {
+                if !detail.is_empty() {
+                    detail.push_str(" · ");
+                }
+                detail.push_str("结论: ");
+                detail.push_str(res.trim());
+            }
+            if detail.is_empty() {
+                detail = "-".into();
+            }
+            md.push_str(&format!(
+                "| `{}` | `{}` | {} | {} | {} | {} |\n",
+                escape_cell(&it.id),
+                escape_cell(&it.priority),
+                escape_cell(&it.title),
+                escape_cell(&tags),
+                target_str,
+                escape_cell(&detail),
+            ));
+        }
+        md.push('\n');
+    }
+    md
+}
+
 /// Single-file Markdown export (backward-compatible with `arch export --format md`).
 pub fn export_single_markdown(
     ir: &WorkspaceIr,
     decisions: &BTreeMap<String, DecisionValue>,
     comments: &CommentsStore,
+) -> String {
+    export_single_markdown_with_issues(ir, decisions, comments, &IssuesStore::default())
+}
+
+pub fn export_single_markdown_with_issues(
+    ir: &WorkspaceIr,
+    decisions: &BTreeMap<String, DecisionValue>,
+    comments: &CommentsStore,
+    issues: &IssuesStore,
 ) -> String {
     let opts = ExportOptions {
         include_svg: false,
@@ -1080,7 +1157,7 @@ pub fn export_single_markdown(
         include_comments: true,
         preset_name: None,
     };
-    let bundle = super::build_export_bundle(ir, decisions, comments, &opts);
+    let bundle = super::build_export_bundle_with_issues(ir, decisions, comments, issues, &opts);
     let mut out = String::new();
     for (idx, file) in bundle.files.iter().filter(|f| f.is_markdown).enumerate() {
         if idx > 0 {

@@ -1,11 +1,13 @@
 pub mod diagrams;
 pub mod expr;
 pub mod layout;
+pub mod media;
 pub mod sidecar;
 
 pub use diagrams::*;
 pub use expr::*;
 pub use layout::*;
+pub use media::*;
 pub use sidecar::*;
 
 use serde::{Deserialize, Serialize};
@@ -110,6 +112,9 @@ pub struct WorkspaceMeta {
     pub description: Option<String>,
     #[serde(default)]
     pub badges: BTreeMap<String, BadgeDef>,
+    /// 受控只读静态媒体挂载目录：`alias -> relative_path_from_workspace`
+    #[serde(default)]
+    pub assets: BTreeMap<String, String>,
 }
 
 fn default_theme() -> String {
@@ -138,6 +143,8 @@ pub struct WorkspaceIr {
     pub tables: Vec<TableIr>,
     #[serde(default)]
     pub docs: Vec<DocIr>,
+    #[serde(default)]
+    pub boards: Vec<BoardIr>,
     #[serde(default)]
     pub views: Vec<ViewIr>,
     #[serde(default)]

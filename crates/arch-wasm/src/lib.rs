@@ -1,5 +1,11 @@
-use arch_ir::{CommentEntry, CommentsStore, DecisionValue, WorkspaceIr, WorkspaceState};
-use arch_runtime::{build_export_bundle, export_markdown, export_zip_bytes, sanitize_slug, ExportOptions};
+use arch_ir::{
+    CommentEntry, CommentsStore, DecisionValue, IssueEntry, IssuesStore, WorkspaceIr,
+    WorkspaceState,
+};
+use arch_runtime::{
+    build_export_bundle_with_issues, export_markdown_with_issues, export_zip_bytes, sanitize_slug,
+    ExportOptions,
+};
 use base64::Engine as _;
 use serde::Deserialize;
 use serde_json::json;
@@ -74,6 +80,28 @@ fn parse_comments_store(comments_json: &str) -> Result<CommentsStore, String> {
     }
 }
 
+fn parse_issues_store(issues_json: Option<&str>) -> Result<IssuesStore, String> {
+    let Some(raw_str) = issues_json else {
+        return Ok(IssuesStore::default());
+    };
+    let trimmed = raw_str.trim();
+    if trimmed.is_empty() || trimmed == "null" || trimmed == "{}" || trimmed == "[]" {
+        return Ok(IssuesStore::default());
+    }
+    let raw: serde_json::Value =
+        serde_json::from_str(trimmed).map_err(|e| format!("Invalid issues_json: {e}"))?;
+    if raw.is_array() {
+        let issues: Vec<IssueEntry> =
+            serde_json::from_value(raw).map_err(|e| format!("Invalid issues array: {e}"))?;
+        Ok(IssuesStore {
+            issues,
+            ..Default::default()
+        })
+    } else {
+        serde_json::from_value(raw).map_err(|e| format!("Invalid IssuesStore: {e}"))
+    }
+}
+
 /// Compile an in-memory ArchDSL workspace (`files_json` is a JSON array of `[rel_path, content]`)
 /// and return the serialized `WorkspaceIr` JSON.
 #[wasm_bindgen]
@@ -96,7 +124,12 @@ pub fn compile_workspace_json(workspace_name: &str, files_json: &str) -> String 
 /// Export the active decision state of a compiled `WorkspaceIr` as a single standard Markdown file.
 /// Returns `{"filename": "...", "markdown": "..."}`.
 #[wasm_bindgen]
-pub fn export_markdown_json(ir_json: &str, state_json: &str, comments_json: &str) -> String {
+pub fn export_markdown_json(
+    ir_json: &str,
+    state_json: &str,
+    comments_json: &str,
+    issues_json: Option<String>,
+) -> String {
     let ir: WorkspaceIr = match serde_json::from_str(ir_json) {
         Ok(v) => v,
         Err(e) => return error_json(format!("Invalid ir_json: {e}")),
@@ -109,8 +142,12 @@ pub fn export_markdown_json(ir_json: &str, state_json: &str, comments_json: &str
         Ok(v) => v,
         Err(e) => return error_json(e),
     };
+    let issues = match parse_issues_store(issues_json.as_deref()) {
+        Ok(v) => v,
+        Err(e) => return error_json(e),
+    };
 
-    let markdown = export_markdown(&ir, &decisions, &comments);
+    let markdown = export_markdown_with_issues(&ir, &decisions, &comments, &issues);
     let filename = format!("{}.md", sanitize_slug(&ir.meta.title));
     json!({
         "filename": filename,
@@ -128,6 +165,7 @@ pub fn export_zip_json(
     state_json: &str,
     comments_json: &str,
     opts_json: &str,
+    issues_json: Option<String>,
 ) -> String {
     let ir: WorkspaceIr = match serde_json::from_str(ir_json) {
         Ok(v) => v,
@@ -138,6 +176,10 @@ pub fn export_zip_json(
         Err(e) => return error_json(e),
     };
     let comments = match parse_comments_store(comments_json) {
+        Ok(v) => v,
+        Err(e) => return error_json(e),
+    };
+    let issues = match parse_issues_store(issues_json.as_deref()) {
         Ok(v) => v,
         Err(e) => return error_json(e),
     };
@@ -167,7 +209,7 @@ pub fn export_zip_json(
         include_comments: true,
         preset_name,
     };
-    let bundle = build_export_bundle(&ir, &decisions, &comments, &export_opts);
+    let bundle = build_export_bundle_with_issues(&ir, &decisions, &comments, &issues, &export_opts);
     match export_zip_bytes(&bundle) {
         Ok(bytes) => {
             let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
@@ -217,12 +259,18 @@ mod tests {
         })
         .to_string();
 
-        let md_resp_str = export_markdown_json(&ir_json, &state_json, "{}");
+        let md_resp_str = export_markdown_json(&ir_json, &state_json, "{}", None);
         let md_resp: serde_json::Value = serde_json::from_str(&md_resp_str).unwrap();
         assert_eq!(md_resp["filename"], "Order-Studio.md");
         assert!(md_resp["markdown"].as_str().unwrap().contains("Order Studio"));
 
-        let zip_resp_str = export_zip_json(&ir_json, &state_json, "{}", r#"{"includeSvg":true}"#);
+        let zip_resp_str = export_zip_json(
+            &ir_json,
+            &state_json,
+            "{}",
+            r#"{"includeSvg":true}"#,
+            Some("{}".to_string()),
+        );
         let zip_resp: serde_json::Value = serde_json::from_str(&zip_resp_str).unwrap();
         assert!(zip_resp.get("error").is_none(), "zip error: {zip_resp}");
         assert_eq!(zip_resp["filename"], "Order-Studio-export.zip");
