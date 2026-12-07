@@ -59,6 +59,18 @@ export const zh: Record<MessageKey, string> = {
   'header.exportSingleMarkdown': '导出单文件 Markdown',
   'header.viewDslSource': '查看 DSL 源码',
   'header.refreshLocalTooltip': '重新扫描本地目录中的 .arch 变更',
+  'header.agentMenu': 'Agent',
+  'header.agentMenuAria': '人机协作交接与 Agent Skill 下载',
+  'header.agentHandoffTitle': '一键复制交接给 Agent',
+  'header.agentHandoffDesc': '{comments} 条未解评论 · {issues} 项看板待办',
+  'header.agentSectionSkill': 'Agent 技能包（SKILL.md）',
+  'header.downloadSkillMd': '下载 SKILL.md（单文件）',
+  'header.downloadSkillZip': '下载技能压缩包（ZIP）',
+  'header.copySkillInstallCmd': '复制 `arch skill install`',
+  'toast.agentHandoffCopied': '已复制 Agent 交接指令（{comments} 条评论，{issues} 项待办）',
+  'toast.skillMdDownloaded': '已下载 SKILL.md',
+  'toast.skillZipDownloaded': '已下载 arch-skill.zip',
+  'toast.skillInstallCmdCopied': '已复制 `arch skill install` 安装命令',
 
   // Standalone browser WASM mode
   'standalone.openLocalFolder': '打开本机目录',

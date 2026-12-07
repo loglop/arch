@@ -113,7 +113,7 @@ dependencies = [
 
 [[package]]
 name = "arch-app"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "arch-assets",
@@ -129,17 +129,18 @@ dependencies = [
 
 [[package]]
 name = "arch-assets"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "arch-ir",
  "mime_guess",
  "rust-embed",
+ "zip",
 ]
 
 [[package]]
 name = "arch-cli"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "arch-app",
@@ -161,7 +162,7 @@ dependencies = [
 
 [[package]]
 name = "arch-compiler"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "arch-ir",
@@ -172,7 +173,7 @@ dependencies = [
 
 [[package]]
 name = "arch-desktop"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "arboard",
  "arch-app",
@@ -189,7 +190,7 @@ dependencies = [
 
 [[package]]
 name = "arch-ir"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -197,7 +198,7 @@ dependencies = [
 
 [[package]]
 name = "arch-runtime"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "arch-compiler",
@@ -211,7 +212,7 @@ dependencies = [
 
 [[package]]
 name = "arch-wasm"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "arch-compiler",
  "arch-ir",

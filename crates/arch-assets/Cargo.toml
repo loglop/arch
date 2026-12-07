@@ -8,4 +8,5 @@ license.workspace = true
 arch-ir.workspace = true
 rust-embed.workspace = true
 mime_guess.workspace = true
+zip.workspace = true
 anyhow.workspace = true

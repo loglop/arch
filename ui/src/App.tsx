@@ -11,6 +11,7 @@ import {
   CheckCircle,
   CircleNotch,
   Compass,
+  Copy,
   DotsThree,
   DownloadSimple,
   FileArchive,
@@ -23,11 +24,13 @@ import {
   Moon,
   PencilSimple,
   Plus,
+  Robot,
   ShieldCheck,
   SidebarSimple,
   SignOut,
   Sparkle,
   Sun,
+  TerminalWindow,
   Translate,
   Trash,
   TreeStructure,
@@ -51,6 +54,7 @@ import type {
 } from './types/arch';
 import {
   archApi,
+  copyText,
   downloadBase64File,
   downloadText,
   isStandaloneMode,
@@ -58,6 +62,15 @@ import {
   subscribeWorkspaceEvents,
   type StandaloneSourceInfo,
 } from './lib/api';
+import {
+  ARCH_SKILL_FILENAME,
+  ARCH_SKILL_INSTALL_CMD,
+  ARCH_SKILL_ZIP_FILENAME,
+  buildAgentHandoffPrompt,
+  buildArchSkillZipBase64,
+  collectOpenBoardIssues,
+  getArchSkillMarkdown,
+} from './lib/agentSkill';
 import { enforceConfirmedDecisions, evalCondition, findDocBlock } from './lib/eval';
 import { useI18n } from './lib/i18n';
 import { useTheme } from './lib/theme';
@@ -1333,6 +1346,62 @@ export function App() {
     [bundle]
   );
 
+  const openIssuesCount = useMemo(
+    () => (bundle ? collectOpenBoardIssues(bundle).length : 0),
+    [bundle]
+  );
+
+  const handleCopyAgentHandoff = async () => {
+    if (!bundle) return;
+    try {
+      const prompt = buildAgentHandoffPrompt(bundle, locale, activeWorkspacePath);
+      await copyText(prompt);
+      notify(
+        t('toast.agentHandoffCopied', {
+          comments: openCommentsCount,
+          issues: openIssuesCount,
+        })
+      );
+    } catch (e) {
+      notify(e instanceof Error ? e.message : String(e), 'err');
+    }
+  };
+
+  const handleDownloadSkillMd = async () => {
+    try {
+      await downloadText(ARCH_SKILL_FILENAME, getArchSkillMarkdown(), 'text/markdown;charset=utf-8');
+      notify(t('toast.skillMdDownloaded'));
+    } catch (e) {
+      notify(e instanceof Error ? e.message : String(e), 'err');
+    }
+  };
+
+  const handleDownloadSkillZip = async () => {
+    try {
+      const saved = await downloadBase64File(
+        ARCH_SKILL_ZIP_FILENAME,
+        buildArchSkillZipBase64(),
+        'application/zip'
+      );
+      if (!saved) {
+        notify(t('toast.exportCancelled'));
+        return;
+      }
+      notify(t('toast.skillZipDownloaded'));
+    } catch (e) {
+      notify(e instanceof Error ? e.message : String(e), 'err');
+    }
+  };
+
+  const handleCopySkillInstallCmd = async () => {
+    try {
+      await copyText(ARCH_SKILL_INSTALL_CMD);
+      notify(t('toast.skillInstallCmdCopied'));
+    } catch (e) {
+      notify(e instanceof Error ? e.message : String(e), 'err');
+    }
+  };
+
   const { openTabIds, activeTabId } = useMemo(() => {
     const leaves = collectAllLeaves(splitTree);
     const ids = new Set<string>();
@@ -2069,6 +2138,74 @@ export function App() {
                 </Menu.Root>
               </>
             )}
+
+            {/* Agent Collaboration & Skill Download Menu (works on Hub, Desktop, Server, and WASM) */}
+            <Menu.Root>
+              <Menu.Trigger
+                aria-label={t('header.agentMenuAria')}
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-[13px] font-medium text-slate-700 transition-colors duration-150 hover:bg-slate-50 hover:text-slate-950 cursor-pointer"
+              >
+                <Robot size={15} className="text-blue-600" aria-hidden="true" />
+                <span className="hidden sm:inline">{t('header.agentMenu')}</span>
+                <CaretDown size={12} className="text-slate-400" aria-hidden="true" />
+              </Menu.Trigger>
+              <Menu.Portal>
+                <Menu.Positioner sideOffset={6} align="end" className="z-50">
+                  <Menu.Popup className="w-72 rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg">
+                    {bundle && !showWorkspaceHub && (
+                      <>
+                        <Menu.Item
+                          onClick={handleCopyAgentHandoff}
+                          className="flex items-start gap-2.5 rounded-lg px-2.5 py-2 text-left text-slate-800 data-[highlighted]:bg-blue-50 cursor-pointer"
+                        >
+                          <Copy size={15} className="mt-0.5 shrink-0 text-blue-600" aria-hidden="true" />
+                          <div className="min-w-0">
+                            <div className="text-[13px] font-medium text-blue-700">
+                              {t('header.agentHandoffTitle')}
+                            </div>
+                            <div className="mt-0.5 text-[11.5px] text-slate-500">
+                              {t('header.agentHandoffDesc', {
+                                comments: openCommentsCount,
+                                issues: openIssuesCount,
+                              })}
+                            </div>
+                          </div>
+                        </Menu.Item>
+                        <div className="my-1 border-t border-slate-100" />
+                      </>
+                    )}
+
+                    <div className="px-2.5 pt-1 pb-1 text-[11.5px] font-medium text-slate-400">
+                      {t('header.agentSectionSkill')}
+                    </div>
+
+                    <Menu.Item
+                      onClick={handleDownloadSkillMd}
+                      className="flex items-center gap-2 rounded-lg px-2.5 py-2 text-[13px] text-slate-700 data-[highlighted]:bg-slate-100 cursor-pointer"
+                    >
+                      <DownloadSimple size={15} className="text-slate-500" aria-hidden="true" />
+                      <span>{t('header.downloadSkillMd')}</span>
+                    </Menu.Item>
+
+                    <Menu.Item
+                      onClick={handleDownloadSkillZip}
+                      className="flex items-center gap-2 rounded-lg px-2.5 py-2 text-[13px] text-slate-700 data-[highlighted]:bg-slate-100 cursor-pointer"
+                    >
+                      <FileArchive size={15} className="text-slate-500" aria-hidden="true" />
+                      <span>{t('header.downloadSkillZip')}</span>
+                    </Menu.Item>
+
+                    <Menu.Item
+                      onClick={handleCopySkillInstallCmd}
+                      className="flex items-center gap-2 rounded-lg px-2.5 py-2 text-[13px] text-slate-700 data-[highlighted]:bg-slate-100 cursor-pointer"
+                    >
+                      <TerminalWindow size={15} className="text-slate-500" aria-hidden="true" />
+                      <span className="font-mono text-[12px]">{t('header.copySkillInstallCmd')}</span>
+                    </Menu.Item>
+                  </Menu.Popup>
+                </Menu.Positioner>
+              </Menu.Portal>
+            </Menu.Root>
 
             {/* Theme Switcher (Light / Dark / System) */}
             <Menu.Root>

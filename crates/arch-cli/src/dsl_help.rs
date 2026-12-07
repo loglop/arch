@@ -565,15 +565,19 @@ view meeting_main "评审会主控屏" {
      - `arch issues delete <dir> <id>`：删除侧车动态条目
    - `.arch` 表格内容条件检索：
      - `arch query <dir> --list-tables`：列出全部表格 ID、列头与有效行数
-     - `arch query <dir> --table <id> --status 缺失,部分 --where 分类~地宫 --select "ROM ID,名称与标识,状态" --limit 20 --json`（支持重复 `-w/--where <col>=<val>|<col>!=<val>|<col>~<substr>`、`--id`、`-q`、`--sort`/`--desc`、`--offset`/`--limit`、`--count`、`--stats <col>`、`--all-branches`）
+     - `arch query <dir> --table task_catalog --status 新开发,微调 --where 任务项~支付 --select "任务项,状态,工作量" --limit 20 --json`（支持重复 `-w/--where <col>=<val>|<col>!=<val>|<col>~<substr>`、`--id`、`-q`、`--sort`/`--desc`、`--offset`/`--limit`、`--count`、`--stats <col>`、`--all-branches`）
 
-4. **导出当前/指定预设终态文档、离线项目包或 IR**
+4. **安装或分发通用 Agent Skill（跨 AGY / Claude Code / Codex / Cursor）**
+   - `arch skill install`：将内置 `SKILL.md` 安装到 `.agents/skills/arch/SKILL.md`（支持 `--target claude|cursor|codex`、`--global`、`--dir <path>`、`--force`）。
+   - `arch skill print` / `arch skill export --format md|zip -o ./arch-skill.zip`：输出或导出单文件 / ZIP 技能包。
+
+5. **导出当前/指定预设终态文档、离线项目包或 IR**
    - `arch export <dir> --format zip -o ./arch-export.zip`（一键导出离线 ZIP 包：按左侧大纲目录组织的标准 Markdown 文件树 + 静态 SVG 矢量图 + 双击即开的零依赖 `index.html` 壳 + 全部待处理/已解决评论；可加 `--no-svg` 回退纯标准 Markdown）。
    - `arch export <dir> --format bundle -o ./arch-docs`（直接输出同结构目录树，便于归档或静态托管）。
    - `arch export <dir> --preset "推荐演进方案" --format md -o ./architecture.md`（单文件汇总标准 Markdown）。
    - `arch export <dir> --format json`（导出完整编译 IR + 当前状态 + 评论）。
 
-5. **桌面演播室与浏览器预览**
+6. **桌面演播室与浏览器预览**
    - `arch gui <dir>`（或直接 `arch <dir>`）：原生零端口 WebView 桌面窗口。
    - `arch serve --host 127.0.0.1 --port 4180 --workspace <dir>`：启动 HTTP/SSE 服务供浏览器或反向代理访问。"#,
     },
@@ -659,6 +663,7 @@ mod tests {
         assert!(full.contains("arch check"));
         assert!(full.contains("arch comments"));
         assert!(full.contains("arch issues"));
+        assert!(full.contains("arch skill install"));
     }
 
     #[test]

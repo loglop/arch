@@ -4,7 +4,7 @@ mod query;
 
 use anyhow::Result;
 use arch_app::AppDispatcher;
-use arch_assets::scaffold_starter_workspace;
+use arch_assets::{arch_skill_markdown, arch_skill_zip_bytes, scaffold_starter_workspace};
 use arch_compiler::compile_workspace_dir;
 use arch_ir::RefTarget;
 use arch_runtime::{
@@ -31,16 +31,17 @@ ARCHDSL QUICK HELP (FOR AGENTS WITHOUT SOURCE CONTEXT):
   arch dsl <topic>             Inspect one topic (e.g. choice, graph, layout, er, timeline, workflow)
   arch dsl                     Print the complete ArchDSL syntax & best-practice manual
   arch dsl --json [topic]      Output structured JSON reference for programmatic consumption
+  arch skill install           Install the built-in Agent SKILL.md into .agents/skills/arch/
 
-AGENT EDITING LOOP:
+HUMAN-AGENT COLLABORATION LOOP:
   1. arch dsl <topic>                          # Check exact DSL syntax before authoring
   2. arch check <dir> --json                   # Static syntax + cross-ref + choice coverage gate
   3. arch comments <dir> --open --json         # Fetch open review comments (supports --diagram/-q/--limit)
-  4. arch resolve <dir> <id> --note \"...\"      # Mark addressed comments resolved
+  4. arch resolve <dir> <id> --note \"...\"      # Mark addressed comments resolved (or `arch reopen`)
   5. arch issues list <dir> --open --compact --json  # Filtered/paged kanban query (--column/--priority/--tag/-q/--sort/--limit)
   6. arch issues get <dir> <id> --json         # Fetch full details for a single card
   7. arch issues update <dir> <id> --column done --resolution \"...\"  # Advance item state after fixing
-  8. arch query <dir> --table <id> --status 缺失,部分 --limit 20 --json  # Query .arch table rows with --where/--stats/--select
+  8. arch query <dir> --table <id> --status 新开发,微调 --limit 20 --json  # Query .arch table rows with --where/--stats/--select
   9. arch export <dir> --format zip -o ./out.zip # Export offline Markdown tree + SVG + HTML shell ZIP
 
 KEY MODELING RULE (BRANCH-AS-NODE):
@@ -51,8 +52,8 @@ KEY MODELING RULE (BRANCH-AS-NODE):
 #[command(
     name = "arch",
     version,
-    about = "Stateful Architecture Studio — Custom ArchDSL compiler, interactive decision sandbox, and Agent comment loop",
-    long_about = "Stateful Architecture Studio — Single-binary ArchDSL compiler, zero-port native WebView desktop app, HTTP/SSE server, and self-documented Agent CLI.\n\nAgents without access to arch source code can run `arch dsl --list` or `arch dsl <topic>` to query full ArchDSL syntax, validation rules, and workflow conventions.",
+    about = "Stateful Architecture & Human-Agent Collaboration Studio — ArchDSL compiler, live decision sandbox, and Agent workflow CLI",
+    long_about = "Stateful Architecture & Human-Agent Collaboration Studio — Single-binary ArchDSL compiler, zero-port native WebView desktop app, HTTP/SSE server, and self-documented Agent CLI.\n\nInstall the built-in Agent Skill with `arch skill install`, or run `arch dsl --list` / `arch dsl <topic>` to query full ArchDSL syntax, validation rules, and workflow conventions without source access.",
     after_long_help = ROOT_AFTER_HELP
 )]
 struct Cli {
@@ -188,7 +189,7 @@ enum Commands {
     },
     /// List, inspect, summarize, create, update, move, or delete interactive board items in .arch/issues.json
     #[command(
-        after_long_help = "EXAMPLES:\n  arch issues list ./my-arch --open --priority P0,P1 --sort priority --compact --json\n  arch issues list ./my-arch --column todo,in_progress --tag map -q 传送 --limit 20\n  arch issues get ./my-arch MMT-008 --json\n  arch issues stats ./my-arch --json\n  arch issues add ./my-arch --board bug_board --title \"Door stuck\" --priority P1 --tags map\n  arch issues update ./my-arch BUG-001 --column verify --add-tag map --resolution \"Fixed warp lock\"\n  arch issues move ./my-arch done MMT-007 MMT-008 --resolution \"已验收\"\n  arch issues delete ./my-arch BUG-001"
+        after_long_help = "EXAMPLES:\n  arch issues list ./my-arch --open --priority P0,P1 --sort priority --compact --json\n  arch issues list ./my-arch --column open,in_progress --tag 清算 -q 分账 --limit 20\n  arch issues get ./my-arch ISS-001 --json\n  arch issues stats ./my-arch --json\n  arch issues add ./my-arch --board delivery_board --title \"Idempotency key missing\" --priority P1 --tags 清算\n  arch issues update ./my-arch ISS-001 --column verify --add-tag 对账 --resolution \"Added composite unique key\"\n  arch issues move ./my-arch done ISS-001 ISS-002 --resolution \"Verified in Studio\"\n  arch issues delete ./my-arch ISS-001"
     )]
     Issues {
         #[command(subcommand)]
@@ -196,7 +197,7 @@ enum Commands {
     },
     /// Query and aggregate rows across .arch tables with --where, --status, --select, --stats, and pagination
     #[command(
-        after_long_help = "EXAMPLES:\n  arch query ./my-arch --list-tables\n  arch query ./my-arch --table parity_maps --status 缺失,部分 --limit 20\n  arch query ./my-arch --table parity_monsters --where 分类=赏金首 --select \"ROM ID,名称与标识,状态\"\n  arch query ./my-arch --table parity_equipment --where 品类~战车 --stats 品类 --json\n  arch query ./my-arch -q 诺亚 --count"
+        after_long_help = "EXAMPLES:\n  arch query ./my-arch --list-tables\n  arch query ./my-arch --table task_catalog --status 新开发,微调 --limit 20\n  arch query ./my-arch --table task_catalog --where 负责团队=交易组 --select \"任务项,状态,工作量\"\n  arch query ./my-arch --table task_catalog --where 任务项~支付 --stats 状态 --json\n  arch query ./my-arch -q 清算 --count"
     )]
     Query {
         /// Path to the ArchDSL workspace directory
@@ -277,6 +278,44 @@ enum Commands {
         /// Workspace display title written into workspace.arch
         #[arg(long, default_value = "Architecture Spec")]
         title: String,
+    },
+    /// Print, install, or export the built-in cross-agent SKILL.md (for AGY, Claude Code, Codex, Cursor)
+    #[command(
+        after_long_help = "EXAMPLES:\n  arch skill print\n  arch skill install                           # Install to ./.agents/skills/arch/SKILL.md\n  arch skill install --target claude --force   # Install to ./.claude/skills/arch/SKILL.md\n  arch skill install --global                  # Install to ~/.agents/skills/arch/SKILL.md\n  arch skill export --format zip -o ./arch-skill.zip"
+    )]
+    Skill {
+        #[command(subcommand)]
+        action: SkillAction,
+    },
+}
+
+#[derive(Subcommand)]
+enum SkillAction {
+    /// Print the built-in Agent SKILL.md to stdout
+    Print,
+    /// Install the built-in SKILL.md into a project or user-global agent skills directory
+    Install {
+        /// Target agent layout: agents (default) | claude | cursor | codex
+        #[arg(long, default_value = "agents")]
+        target: String,
+        /// Explicit destination directory or file path (overrides --target and --global)
+        #[arg(long)]
+        dir: Option<PathBuf>,
+        /// Install under the user's home directory (~/.agents/skills/arch, ~/.claude/skills/arch, etc.)
+        #[arg(long)]
+        global: bool,
+        /// Overwrite an existing SKILL.md file
+        #[arg(short, long)]
+        force: bool,
+    },
+    /// Export the built-in Agent Skill as SKILL.md or a ready-to-share arch-skill.zip archive
+    Export {
+        /// Output format: md | zip
+        #[arg(long, default_value = "md")]
+        format: String,
+        /// Output file path (defaults to ./SKILL.md or ./arch-skill.zip)
+        #[arg(short, long)]
+        out: Option<PathBuf>,
     },
 }
 
@@ -494,6 +533,10 @@ fn main() -> Result<()> {
 
     if let Commands::Dsl { topic, list, json } = command {
         return run_dsl_help(topic, list, json);
+    }
+
+    if let Commands::Skill { action } = command {
+        return run_skill_command(action);
     }
 
     if let Commands::Gui {
@@ -1284,7 +1327,7 @@ async fn run_async_command(data_dir: PathBuf, cmd: Commands) -> Result<()> {
             println!("Initialized ArchDSL workspace at {}", dir.display());
             Ok(())
         }
-        Commands::Gui { .. } | Commands::Dsl { .. } => unreachable!(),
+        Commands::Gui { .. } | Commands::Dsl { .. } | Commands::Skill { .. } => unreachable!(),
     }
 }
 
@@ -1353,6 +1396,103 @@ async fn serve_unix_socket(_router: axum::Router, _sock_path: &std::path::Path) 
     anyhow::bail!("Unix domain sockets are only supported on Unix platforms")
 }
 
+fn resolve_skill_install_path(
+    target: &str,
+    dir: Option<PathBuf>,
+    global: bool,
+) -> Result<PathBuf> {
+    if let Some(custom) = dir {
+        if custom.file_name().is_some_and(|n| n == "SKILL.md") {
+            return Ok(custom);
+        }
+        return Ok(custom.join("SKILL.md"));
+    }
+
+    let rel = match target.trim().to_ascii_lowercase().as_str() {
+        "agents" | "codex" | "agy" => PathBuf::from(".agents/skills/arch/SKILL.md"),
+        "claude" | "claude-code" => PathBuf::from(".claude/skills/arch/SKILL.md"),
+        "cursor" => PathBuf::from(".cursor/skills/arch/SKILL.md"),
+        other => {
+            anyhow::bail!(
+                "Unsupported skill target '{}'. Expected one of: agents, claude, cursor, codex (or pass --dir <path>)",
+                other
+            );
+        }
+    };
+
+    if global {
+        let home = std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(PathBuf::from)
+            .ok_or_else(|| anyhow::anyhow!("Cannot resolve home directory for --global install"))?;
+        Ok(home.join(rel))
+    } else {
+        Ok(rel)
+    }
+}
+
+fn run_skill_command(action: SkillAction) -> Result<()> {
+    match action {
+        SkillAction::Print => {
+            print!("{}", arch_skill_markdown());
+            Ok(())
+        }
+        SkillAction::Install {
+            target,
+            dir,
+            global,
+            force,
+        } => {
+            let dest = resolve_skill_install_path(&target, dir, global)?;
+            if dest.exists() && !force {
+                anyhow::bail!(
+                    "Skill file already exists at {} (pass --force to overwrite)",
+                    dest.display()
+                );
+            }
+            if let Some(parent) = dest.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                fs::create_dir_all(parent)?;
+            }
+            fs::write(&dest, arch_skill_markdown())?;
+            println!("Installed Arch Agent Skill to {}", dest.display());
+            Ok(())
+        }
+        SkillAction::Export { format, out } => match format.trim().to_ascii_lowercase().as_str() {
+            "md" | "markdown" => {
+                let dest = out.unwrap_or_else(|| PathBuf::from("SKILL.md"));
+                if let Some(parent) = dest.parent()
+                    && !parent.as_os_str().is_empty()
+                {
+                    fs::create_dir_all(parent)?;
+                }
+                fs::write(&dest, arch_skill_markdown())?;
+                println!("Exported Arch Agent Skill to {}", dest.display());
+                Ok(())
+            }
+            "zip" => {
+                let dest = out.unwrap_or_else(|| PathBuf::from("arch-skill.zip"));
+                if let Some(parent) = dest.parent()
+                    && !parent.as_os_str().is_empty()
+                {
+                    fs::create_dir_all(parent)?;
+                }
+                let bytes = arch_skill_zip_bytes()?;
+                fs::write(&dest, bytes)?;
+                println!("Exported Arch Agent Skill bundle to {}", dest.display());
+                Ok(())
+            }
+            other => {
+                anyhow::bail!(
+                    "Unsupported skill export format '{}'. Expected one of: md, zip",
+                    other
+                );
+            }
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1363,6 +1503,29 @@ mod tests {
         Cli::command().debug_assert();
         let help = Cli::command().render_long_help().to_string();
         assert!(help.contains("arch dsl"));
+        assert!(help.contains("arch skill install"));
         assert!(help.contains("choice <decision>"));
+    }
+
+    #[test]
+    fn skill_install_target_resolution_covers_standard_layouts() {
+        assert_eq!(
+            resolve_skill_install_path("agents", None, false).unwrap(),
+            PathBuf::from(".agents/skills/arch/SKILL.md")
+        );
+        assert_eq!(
+            resolve_skill_install_path("claude", None, false).unwrap(),
+            PathBuf::from(".claude/skills/arch/SKILL.md")
+        );
+        assert_eq!(
+            resolve_skill_install_path("cursor", None, false).unwrap(),
+            PathBuf::from(".cursor/skills/arch/SKILL.md")
+        );
+        assert_eq!(
+            resolve_skill_install_path("agents", Some(PathBuf::from("/tmp/custom-skill")), false)
+                .unwrap(),
+            PathBuf::from("/tmp/custom-skill/SKILL.md")
+        );
+        assert!(resolve_skill_install_path("unknown-agent", None, false).is_err());
     }
 }

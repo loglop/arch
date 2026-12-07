@@ -5,6 +5,17 @@ All notable changes to **Arch** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-12-07
+
+### Added
+- **Built-in Cross-Agent Skill (`skills/arch/SKILL.md`) & `arch skill` CLI**: Shipped a single-source, thin-router `SKILL.md` compatible with AGY, Claude Code, Codex, and Cursor. Added `arch skill print`, `arch skill install [--target agents|claude|cursor|codex] [--dir <path>] [--global] [--force]`, and `arch skill export --format md|zip` with embedded binary & ZIP packaging in `arch-assets`.
+- **Studio Agent Collaboration Menu (Desktop, Server & Browser WASM)**: Added a top-bar **Agent** menu in Studio providing one-click **Copy Agent Handoff Prompt** (summarizing open review comments, top-priority open board items, decision counts, and ready-to-run CLI commands), direct **Download `SKILL.md`**, zero-dependency **Download `arch-skill.zip`**, and one-click `arch skill install` copy across all delivery modes.
+- **Release Skill Bundle Asset**: GitHub Releases now include `arch-v0.2.0-skill.zip` alongside platform binaries and `SHA256SUMS.txt`.
+
+### Changed
+- **Dual-Pillar Positioning & Documentation**: Upgraded bilingual `README.md` / `README.zh-CN.md` and built-in CLI help (`arch --help`, `arch dsl workflow`) to reflect Arch's dual core: live Branch-as-Node architecture simulation across 7 linked views + bidirectional Human–Agent review/kanban/query/verification loop.
+- **Generic Showcase Alignment in CLI Examples**: Sanitized `arch issues` / `arch query` / `arch dsl workflow` help examples to align consistently with the generic `examples/order-platform-showcase/` domain.
+
 ## [0.1.2] - 2026-12-06
 
 ### Added

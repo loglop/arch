@@ -57,6 +57,18 @@ export const en = {
   'header.exportSingleMarkdown': 'Export single Markdown file',
   'header.viewDslSource': 'View DSL source',
   'header.refreshLocalTooltip': 'Rescan local folder for .arch changes',
+  'header.agentMenu': 'Agent',
+  'header.agentMenuAria': 'Agent collaboration & Skill download',
+  'header.agentHandoffTitle': 'Copy Agent Handoff Prompt',
+  'header.agentHandoffDesc': '{comments} open comments · {issues} open board items',
+  'header.agentSectionSkill': 'Agent Skill (SKILL.md)',
+  'header.downloadSkillMd': 'Download SKILL.md',
+  'header.downloadSkillZip': 'Download Skill Bundle (ZIP)',
+  'header.copySkillInstallCmd': 'Copy `arch skill install`',
+  'toast.agentHandoffCopied': 'Copied Agent handoff prompt ({comments} comments, {issues} open items)',
+  'toast.skillMdDownloaded': 'Downloaded SKILL.md',
+  'toast.skillZipDownloaded': 'Downloaded arch-skill.zip',
+  'toast.skillInstallCmdCopied': 'Copied `arch skill install` command',
 
   // Standalone browser WASM mode
   'standalone.openLocalFolder': 'Open local folder',

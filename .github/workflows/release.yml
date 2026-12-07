@@ -53,16 +53,27 @@ jobs:
           path: dist/web/
           if-no-files-found: error
 
-      - name: Package web-standalone archive
+      - name: Package web-standalone & Agent Skill archives
         run: |
           mkdir -p release-assets
           tar -czf "release-assets/arch-${GITHUB_REF_NAME}-web-standalone.tar.gz" -C dist/web-standalone .
+          python3 - "release-assets/arch-${GITHUB_REF_NAME}-skill.zip" <<'PY'
+          import pathlib, sys, zipfile
+          out = pathlib.Path(sys.argv[1])
+          skill = pathlib.Path("skills/arch/SKILL.md").read_bytes()
+          with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+              info = zipfile.ZipInfo("arch/SKILL.md", date_time=(1980, 1, 1, 0, 0, 0))
+              info.external_attr = 0o100644 << 16
+              zf.writestr(info, skill)
+          PY
 
-      - name: Upload web-standalone release asset
+      - name: Upload web-standalone & skill release assets
         uses: actions/upload-artifact@v4
         with:
           name: asset-web-standalone
-          path: release-assets/arch-*-web-standalone.tar.gz
+          path: |
+            release-assets/arch-*-web-standalone.tar.gz
+            release-assets/arch-*-skill.zip
           if-no-files-found: error
 
   build-native:
