@@ -42,6 +42,25 @@ export interface RefTarget {
   element?: string | null;
 }
 
+export interface RepoDef {
+  name: string;
+  url: string;
+  ref: string;
+  root?: string | null;
+  span?: SourceSpan | null;
+}
+
+export interface CodeAnchorIr {
+  raw: string;
+  label: string;
+  repo?: string | null;
+  ref?: string | null;
+  path?: string | null;
+  lineStart?: number | null;
+  lineEnd?: number | null;
+  url?: string | null;
+}
+
 export interface BadgeDef {
   name: string;
   color: string;
@@ -163,8 +182,10 @@ export interface NodeIr {
   risk?: string | null;
   impact?: string | null;
   code: string[];
+  codeRefs?: CodeAnchorIr[];
   jira: string[];
   links: RefTarget[];
+  drilldown?: RefTarget | null;
   media?: MediaRefIr | null;
   audio?: MediaRefIr | null;
   meta: NodeMetaItem[];
@@ -201,9 +222,28 @@ export interface GraphIr {
 export interface SequenceIr {
   id: string;
   title: string;
-  participants: { id: string; title: string; shape?: string | null; badges: string[]; links: RefTarget[] }[];
+  participants: {
+    id: string;
+    title: string;
+    shape?: string | null;
+    badges: string[];
+    code?: string[];
+    codeRefs?: CodeAnchorIr[];
+    links: RefTarget[];
+  }[];
   steps: (
-    | { kind: 'message'; id: string; from: string; to: string; arrow: string; label: string; note?: string | null; when?: ConditionExpr | null }
+    | {
+        kind: 'message';
+        id: string;
+        from: string;
+        to: string;
+        arrow: string;
+        label: string;
+        note?: string | null;
+        code?: string[];
+        codeRefs?: CodeAnchorIr[];
+        when?: ConditionExpr | null;
+      }
     | { kind: 'note'; id: string; over: string[]; text: string; when?: ConditionExpr | null }
   )[];
   layout: LayoutSpec;
@@ -217,6 +257,8 @@ export interface ErIr {
     title: string;
     badges: string[];
     note?: string | null;
+    code?: string[];
+    codeRefs?: CodeAnchorIr[];
     fields: { name: string; fieldType: string; tags: string[]; note?: string | null; when?: ConditionExpr | null }[];
     when?: ConditionExpr | null;
   }[];
@@ -244,6 +286,8 @@ export interface TimelineIr {
       note?: string | null;
       risk?: string | null;
       tentative?: boolean;
+      code?: string[];
+      codeRefs?: CodeAnchorIr[];
       links: RefTarget[];
       when?: ConditionExpr | null;
     }[];
@@ -258,6 +302,8 @@ export interface TableRowIr {
   cells: string[];
   when?: ConditionExpr | null;
   refs: RefTarget[];
+  code?: string[];
+  codeRefs?: CodeAnchorIr[];
   span?: SourceSpan | null;
 }
 
@@ -340,6 +386,8 @@ export interface BoardSeedItemIr {
   description: string;
   reproSteps?: string | null;
   target?: RefTarget | null;
+  code?: string[];
+  codeRefs?: CodeAnchorIr[];
   when?: ConditionExpr | null;
   span?: SourceSpan | null;
 }
@@ -386,6 +434,8 @@ export interface WorkspaceIr {
     description?: string | null;
     badges: Record<string, BadgeDef>;
     assets?: Record<string, string>;
+    gitHost?: string | null;
+    repos?: Record<string, RepoDef>;
   };
   decisions: DecisionDef[];
   presets: PresetDef[];

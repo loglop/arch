@@ -7,6 +7,7 @@ import {
   CaretDown,
   ChatCircleDots,
   Check,
+  CheckCircle,
   Eye,
   EyeSlash,
   LockSimple,
@@ -222,51 +223,93 @@ export function InlineDecisionControl({
   );
 }
 
-function buildDecisionCommentCounts(comments?: CommentEntry[]): Map<string, number> {
-  const map = new Map<string, number>();
-  if (!comments) return map;
+function buildDecisionCommentCounts(comments?: CommentEntry[]): {
+  open: Map<string, number>;
+  resolved: Map<string, number>;
+} {
+  const open = new Map<string, number>();
+  const resolved = new Map<string, number>();
+  if (!comments) return { open, resolved };
   for (const c of comments) {
-    if (c.status === 'open' && c.target.kind === 'decision') {
-      map.set(c.target.id, (map.get(c.target.id) ?? 0) + 1);
-    }
+    if (c.target.kind !== 'decision') continue;
+    const bucket = c.status === 'open' ? open : resolved;
+    bucket.set(c.target.id, (bucket.get(c.target.id) ?? 0) + 1);
   }
-  return map;
+  return { open, resolved };
 }
 
 function DecisionCommentButton({
   decision,
   count,
+  resolvedCount = 0,
+  showResolved = false,
   onInspect,
 }: {
   decision: DecisionDef;
   count: number;
+  resolvedCount?: number;
+  showResolved?: boolean;
   onInspect: (id: string) => void;
 }) {
   const { t } = useI18n();
+  const visibleResolved = showResolved ? resolvedCount : 0;
+
+  if (count === 0 && visibleResolved === 0) {
+    return (
+      <button
+        type="button"
+        onPointerDown={(e) => e.stopPropagation()}
+        onClick={(e) => {
+          e.stopPropagation();
+          onInspect(decision.id);
+        }}
+        aria-label={t('controls.commentDecisionAria', { title: decision.title })}
+        className="nodrag nopan inline-flex h-6 w-6 items-center justify-center rounded-md text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700 cursor-pointer"
+      >
+        <ChatCircleDots size={13} weight="regular" aria-hidden="true" />
+      </button>
+    );
+  }
+
   return (
-    <button
-      type="button"
-      onPointerDown={(e) => e.stopPropagation()}
-      onClick={(e) => {
-        e.stopPropagation();
-        onInspect(decision.id);
-      }}
-      aria-label={t('controls.commentDecisionAria', { title: decision.title })}
-      className={
-        count > 0
-          ? 'nodrag nopan inline-flex h-6 items-center gap-0.5 rounded-full bg-rose-600 px-1.5 text-[10.5px] font-semibold text-white shadow-2xs tabular-nums transition-colors hover:bg-rose-700 cursor-pointer'
-          : 'nodrag nopan inline-flex h-6 w-6 items-center justify-center rounded-md text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700 cursor-pointer'
-      }
-    >
-      <ChatCircleDots size={count > 0 ? 11 : 13} weight={count > 0 ? 'fill' : 'regular'} aria-hidden="true" />
-      {count > 0 && <span>{count}</span>}
-    </button>
+    <div className="nodrag nopan inline-flex items-center gap-1">
+      {count > 0 && (
+        <button
+          type="button"
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            e.stopPropagation();
+            onInspect(decision.id);
+          }}
+          aria-label={t('graph.openCommentsAria', { count })}
+          className="inline-flex h-6 items-center gap-0.5 rounded-full bg-rose-600 px-1.5 text-[10.5px] font-semibold text-white shadow-2xs tabular-nums transition-colors hover:bg-rose-700 cursor-pointer"
+        >
+          <ChatCircleDots size={11} weight="fill" aria-hidden="true" />
+          <span>{count}</span>
+        </button>
+      )}
+      {visibleResolved > 0 && (
+        <button
+          type="button"
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            e.stopPropagation();
+            onInspect(decision.id);
+          }}
+          aria-label={t('graph.resolvedCommentsAria', { count: visibleResolved })}
+          className="inline-flex h-6 items-center gap-0.5 rounded-full bg-emerald-600 px-1.5 text-[10.5px] font-semibold text-white shadow-2xs tabular-nums transition-colors hover:bg-emerald-700 cursor-pointer"
+        >
+          <CheckCircle size={11} weight="fill" aria-hidden="true" />
+          <span>{visibleResolved}</span>
+        </button>
+      )}
+    </div>
   );
 }
 
 /**
- * Floating top-right control bar rendered INSIDE a stateful GraphCanvas.
- * Only shown when the graph actually uses `when` branches.
+ * 画布右上角悬浮控制条：承载分支预设、决策切换、对比/终态切换与已解决评论显隐开关。
+ * 无分支决策的图在存在已解决评论或开关已开启时仍展示该条，保证开关入口始终可达。
  */
 export function GraphCanvasOverlay({
   decisions,
@@ -276,9 +319,12 @@ export function GraphCanvasOverlay({
   renderMode,
   metrics,
   comments,
+  showResolved = false,
+  resolvedCommentsCount = 0,
   onChangeDecision,
   onApplyPreset,
   onToggleRenderMode,
+  onToggleShowResolved,
   onInspectDecision,
 }: {
   decisions: DecisionDef[];
@@ -288,13 +334,20 @@ export function GraphCanvasOverlay({
   renderMode: string;
   metrics: { label: string; value: number }[];
   comments?: CommentEntry[];
+  showResolved?: boolean;
+  resolvedCommentsCount?: number;
   onChangeDecision: (id: string, value: DecisionValue) => void;
   onApplyPreset: (preset: PresetDef) => void;
   onToggleRenderMode: (mode: 'ghost' | 'clean') => void;
+  onToggleShowResolved?: () => void;
   onInspectDecision?: (decisionId: string) => void;
 }) {
   const { t } = useI18n();
-  if (decisions.length === 0) return null;
+  const hasDecisions = decisions.length > 0;
+  const showResolvedControl = Boolean(
+    onToggleShowResolved && (hasDecisions || resolvedCommentsCount > 0 || showResolved)
+  );
+  if (!hasDecisions && !showResolvedControl) return null;
   const decisionComments = buildDecisionCommentCounts(comments);
 
   return (
@@ -302,7 +355,7 @@ export function GraphCanvasOverlay({
       onPointerDown={(e) => e.stopPropagation()}
       className="nodrag nopan absolute top-3 right-3 z-20 flex flex-wrap items-center justify-end gap-1.5 rounded-xl border border-slate-200/90 bg-white/95 p-1.5 shadow-sm backdrop-blur-xs"
     >
-      {presets.length > 0 && (
+      {hasDecisions && presets.length > 0 && (
         <Menu.Root>
           <Menu.Trigger className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-blue-200/80 bg-blue-50/70 px-2.5 text-[12px] font-medium text-blue-800 transition-colors duration-150 hover:bg-blue-100/70 cursor-pointer">
             <Sparkle size={13} weight="fill" aria-hidden="true" />
@@ -346,62 +399,121 @@ export function GraphCanvasOverlay({
       )}
 
       {/* Quick popover for all decisions referenced by this graph */}
-      <Menu.Root>
-        <Menu.Trigger className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-[12px] font-medium text-slate-700 transition-colors duration-150 hover:bg-slate-50 cursor-pointer">
-          <SlidersHorizontal size={13} aria-hidden="true" />
-          <span>{t('controls.branchesCount', { count: decisions.length })}</span>
-          <CaretDown size={11} className="text-slate-400" aria-hidden="true" />
-        </Menu.Trigger>
-        <Menu.Portal>
-          <Menu.Positioner sideOffset={6} align="end" className="z-50">
-            <Menu.Popup className="w-[310px] max-w-[92vw] rounded-xl border border-slate-200 bg-white p-2.5 shadow-lg space-y-2.5">
-              <div className="border-b border-slate-100 pb-1.5 text-[12px] font-semibold text-slate-600">
-                {t('controls.graphDecisionsHeader')}
-              </div>
-              {decisions.map((d) => (
-                <div key={d.id} className="flex flex-col gap-1">
-                  <div className="flex items-center justify-between gap-2 text-[12px] text-slate-600">
-                    <span className="truncate font-medium text-slate-800">{d.title}</span>
-                    <div className="flex shrink-0 items-center gap-1.5">
-                      <span
-                        className={
-                          d.status === 'confirmed'
-                            ? 'inline-flex items-center gap-1 font-medium text-emerald-600'
-                            : 'text-slate-400'
-                        }
-                      >
-                        {d.status === 'confirmed' ? (
-                          <>
-                            <LockSimple size={11} weight="fill" aria-hidden="true" />
-                            {t('controls.statusConfirmed')}
-                          </>
-                        ) : (
-                          t('controls.statusPending')
-                        )}
-                      </span>
-                      {onInspectDecision && (
-                        <DecisionCommentButton
-                          decision={d}
-                          count={decisionComments.get(d.id) ?? 0}
-                          onInspect={onInspectDecision}
-                        />
-                      )}
-                    </div>
-                  </div>
-                  <InlineDecisionControl
-                    decision={d}
-                    value={values[d.id]}
-                    onChange={onChangeDecision}
-                    compact
-                  />
+      {hasDecisions && (
+        <Menu.Root>
+          <Menu.Trigger className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-[12px] font-medium text-slate-700 transition-colors duration-150 hover:bg-slate-50 cursor-pointer">
+            <SlidersHorizontal size={13} aria-hidden="true" />
+            <span>{t('controls.branchesCount', { count: decisions.length })}</span>
+            <CaretDown size={11} className="text-slate-400" aria-hidden="true" />
+          </Menu.Trigger>
+          <Menu.Portal>
+            <Menu.Positioner sideOffset={6} align="end" className="z-50">
+              <Menu.Popup className="w-[310px] max-w-[92vw] rounded-xl border border-slate-200 bg-white p-2.5 shadow-lg space-y-2.5">
+                <div className="border-b border-slate-100 pb-1.5 text-[12px] font-semibold text-slate-600">
+                  {t('controls.graphDecisionsHeader')}
                 </div>
-              ))}
-            </Menu.Popup>
-          </Menu.Positioner>
-        </Menu.Portal>
-      </Menu.Root>
+                {decisions.map((d) => (
+                  <div key={d.id} className="flex flex-col gap-1">
+                    <div className="flex items-center justify-between gap-2 text-[12px] text-slate-600">
+                      <span className="truncate font-medium text-slate-800">{d.title}</span>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <span
+                          className={
+                            d.status === 'confirmed'
+                              ? 'inline-flex items-center gap-1 font-medium text-emerald-600'
+                              : 'text-slate-400'
+                          }
+                        >
+                          {d.status === 'confirmed' ? (
+                            <>
+                              <LockSimple size={11} weight="fill" aria-hidden="true" />
+                              {t('controls.statusConfirmed')}
+                            </>
+                          ) : (
+                            t('controls.statusPending')
+                          )}
+                        </span>
+                        {onInspectDecision && (
+                          <DecisionCommentButton
+                            decision={d}
+                            count={decisionComments.open.get(d.id) ?? 0}
+                            resolvedCount={decisionComments.resolved.get(d.id) ?? 0}
+                            showResolved={showResolved}
+                            onInspect={onInspectDecision}
+                          />
+                        )}
+                      </div>
+                    </div>
+                    <InlineDecisionControl
+                      decision={d}
+                      value={values[d.id]}
+                      onChange={onChangeDecision}
+                      compact
+                    />
+                  </div>
+                ))}
+              </Menu.Popup>
+            </Menu.Positioner>
+          </Menu.Portal>
+        </Menu.Root>
+      )}
 
-      <RenderModeToggle renderMode={renderMode} onToggle={onToggleRenderMode} />
+      {hasDecisions && (
+        <RenderModeToggle renderMode={renderMode} onToggle={onToggleRenderMode} />
+      )}
+
+      {showResolvedControl && onToggleShowResolved && (
+        <Tooltip.Root>
+          <Tooltip.Trigger
+            render={
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onToggleShowResolved();
+                }}
+                aria-pressed={showResolved}
+                aria-label={t('controls.resolvedCommentsAria')}
+                className={[
+                  'inline-flex h-7 items-center gap-1.5 rounded-lg border px-2.5 text-[12px] font-medium transition-colors duration-150 cursor-pointer',
+                  showResolved
+                    ? 'border-emerald-300 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                    : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900',
+                ].join(' ')}
+              >
+                <CheckCircle
+                  size={13}
+                  weight={showResolved ? 'fill' : 'regular'}
+                  className={showResolved ? 'text-emerald-600' : 'text-slate-400'}
+                  aria-hidden="true"
+                />
+                <span>{t('controls.resolvedCommentsToggle')}</span>
+                {resolvedCommentsCount > 0 && (
+                  <span
+                    className={[
+                      'rounded-full px-1.5 py-0.2 text-[10.5px] font-semibold tabular-nums',
+                      showResolved
+                        ? 'bg-emerald-600 text-white'
+                        : 'bg-slate-100 text-slate-600',
+                    ].join(' ')}
+                  >
+                    {resolvedCommentsCount}
+                  </span>
+                )}
+              </button>
+            }
+          />
+          <Tooltip.Portal>
+            <Tooltip.Positioner sideOffset={6} align="end" className="z-50">
+              <Tooltip.Popup className="max-w-[260px] rounded-lg bg-slate-900 px-2.5 py-1.5 text-[11.5px] leading-snug text-white shadow-md">
+                {showResolved
+                  ? t('controls.resolvedCommentsHideTooltip', { count: resolvedCommentsCount })
+                  : t('controls.resolvedCommentsShowTooltip')}
+              </Tooltip.Popup>
+            </Tooltip.Positioner>
+          </Tooltip.Portal>
+        </Tooltip.Root>
+      )}
     </div>
   );
 }
@@ -448,7 +560,7 @@ export function ContextualBranchBar({
             {onInspectDecision && (
               <DecisionCommentButton
                 decision={d}
-                count={decisionComments.get(d.id) ?? 0}
+                count={decisionComments.open.get(d.id) ?? 0}
                 onInspect={onInspectDecision}
               />
             )}

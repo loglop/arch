@@ -68,7 +68,11 @@ timeline daily_schedule "日终批处理时间轴 (00:00 - 24:00)" {
 
   lane core "对账与结算主链（区间轮询）" {
     bar TL_BANK   "渠道对账单拉取"     ["01:00" .. "02:30"] [上游]   { link: [@batch_dag#B_BANK, @task_catalog#T_BANK], note: "01:00–02:30 拉取渠道流水" }
-    bar TL_RECON  "三方资金对账引擎"   ["01:30" .. "04:30"] [主链]   { link: [@batch_dag#B_RECON, @task_catalog#T_RECON], note: "核心对账窗口" }
+    bar TL_RECON  "三方资金对账引擎"   ["01:30" .. "04:30"] [主链]   {
+      code: ["core:recon-job/src/ThreeWayReconJob.java:36-112"]
+      link: [@batch_dag#B_RECON, @task_catalog#T_RECON]
+      note: "核心对账窗口，详见 @code(\"core:recon-job/src/ThreeWayReconJob.java:36-112\")"
+    }
     bar TL_SETTLE "商户结算打款单"     ["05:00" .. "07:30"] [卡点]   { link: [@batch_dag#B_SETTLE, @task_catalog#T_SETTLE], note: "硬依赖对账完成后放款" }
   }
 
@@ -83,12 +87,18 @@ timeline daily_schedule "日终批处理时间轴 (00:00 - 24:00)" {
 
 sequence checkout_seq "下单与异步履约解耦时序" {
   participant GW  "API 网关"     [复用]   { link: @checkout_flow#N_GW }
-  participant ORD "订单核心服务" [微调]   { link: @checkout_flow#N_ORD }
+  participant ORD "订单核心服务" [微调]   {
+    code: ["core:order-service/src/OrderStateMachine.java:88-164"]
+    link: @checkout_flow#N_ORD
+  }
   participant PAY "支付清算服务" [主链]   { link: [@checkout_flow#N_PAY_UNIFIED, @checkout_flow#N_PAY_SPLIT] }
   participant MQ  "交易事件总线" [平台]   { link: @checkout_flow#N_MQ }
 
   GW  ->>  ORD : "1. 校验幂等令牌并创建待支付订单"
-  ORD ->>  PAY : "2. 发起收单预下单（按 payment_mode 路由）"
+  ORD ->>  PAY : "2. 发起收单预下单（按 payment_mode 路由）" {
+    code: ["core:payment-service/src/PaymentGatewayService.java:52-118"]
+    note: "收单路由入口见 @code(core:payment-service/src/PaymentGatewayService.java:52-118)"
+  }
   note over ORD, PAY : "支付回调成功后事务内落库并投递 Outbox 事件，确保主链与履约彻底解耦"
   PAY -->> MQ  : "3. 异步广播 order.paid 事件触发履约派单"
   when (enable_audit_stream == true) {

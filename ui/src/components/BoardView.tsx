@@ -32,6 +32,9 @@ import type {
   WorkspaceIr,
 } from '../types/arch';
 import { evalCondition } from '../lib/eval';
+import { normalizeCodeAnchors } from '../lib/codeAnchors';
+import { CodeAnchorInlineChip } from './CodeAnchorChip';
+import { InlineRefText } from './InlineRefText';
 
 interface BoardViewProps {
   board: BoardIr;
@@ -292,6 +295,17 @@ export function BoardView({
     return opts;
   }, [ir.graphs, ir.tables]);
 
+  const seedCodeMap = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof normalizeCodeAnchors>>();
+    for (const seed of board.items) {
+      const anchors = normalizeCodeAnchors(seed.codeRefs, seed.code, ir.meta);
+      if (anchors.length > 0) {
+        map.set(seed.id, anchors);
+      }
+    }
+    return map;
+  }, [board.items, ir.meta]);
+
   const filteredItems = useMemo(() => {
     const q = query.trim().toLowerCase();
     return allItems.filter((it) => {
@@ -541,21 +555,46 @@ export function BoardView({
 
                   {item.description && (
                     <p className="mt-1.5 line-clamp-2 text-xs leading-relaxed text-slate-600">
-                      {item.description}
+                      <InlineRefText
+                        text={item.description}
+                        ir={ir}
+                        decisions={decisions}
+                        onJumpRef={onJumpRef}
+                      />
                     </p>
                   )}
 
                   {item.reproSteps && (
                     <div className="mt-1.5 rounded-md bg-slate-50 px-2 py-1 text-[11px] text-slate-600 line-clamp-2">
                       <span className="font-semibold text-slate-700">复现：</span>
-                      {item.reproSteps}
+                      <InlineRefText
+                        text={item.reproSteps}
+                        ir={ir}
+                        decisions={decisions}
+                        onJumpRef={onJumpRef}
+                      />
                     </div>
                   )}
 
                   {item.resolution && (
                     <div className="mt-1.5 flex items-start gap-1 rounded-md bg-emerald-50/80 px-2 py-1 text-[11px] text-emerald-800">
                       <CheckCircle size={13} weight="fill" className="mt-0.5 shrink-0 text-emerald-600" aria-hidden="true" />
-                      <span className="line-clamp-2 whitespace-pre-line break-words">{item.resolution}</span>
+                      <span className="line-clamp-2 whitespace-pre-line break-words">
+                        <InlineRefText
+                          text={item.resolution}
+                          ir={ir}
+                          decisions={decisions}
+                          onJumpRef={onJumpRef}
+                        />
+                      </span>
+                    </div>
+                  )}
+
+                  {((seedCodeMap.get(item.id)?.length ?? 0) > 0) && (
+                    <div className="mt-2 flex flex-wrap items-center gap-1">
+                      {seedCodeMap.get(item.id)!.map((anchor, aIdx) => (
+                        <CodeAnchorInlineChip key={`${anchor.raw}-${aIdx}`} anchor={anchor} />
+                      ))}
                     </div>
                   )}
 

@@ -12,7 +12,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 license = "MIT"
 description = "Stateful Architecture & Human-Agent Collaboration Studio — ArchDSL compiler, interactive decision sandbox, built-in Agent Skill, native desktop app, HTTP/SSE server, and browser WASM engine"

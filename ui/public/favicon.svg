@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 24 24" fill="none">
+  <style>
+    .bg { fill: #ffffff; stroke: #e2e8f0; }
+    .accent { stroke: #4f5fe8; }
+    .ink { stroke: #0f172a; }
+    @media (prefers-color-scheme: dark) {
+      .bg { fill: #0f172a; stroke: #334155; }
+      .accent { stroke: #818cf8; }
+      .ink { stroke: #f1f5f9; }
+    }
+  </style>
+  <rect class="bg" x="0.75" y="0.75" width="22.5" height="22.5" rx="5.5" stroke-width="1.2" />
+  <rect class="accent" x="4" y="4.25" width="5.75" height="5.75" rx="1.4" stroke-width="1.75" />
+  <rect class="ink" x="14.25" y="4.25" width="5.75" height="5.75" rx="1.4" stroke-width="1.75" />
+  <rect class="accent" x="9.125" y="14" width="5.75" height="5.75" rx="1.4" stroke-width="1.75" />
+  <path class="accent" d="M9.75 7.125h4.5M12 7.125V14" stroke-width="1.6" stroke-linecap="round" />
+</svg>

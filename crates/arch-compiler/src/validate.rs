@@ -1,6 +1,8 @@
 use arch_ir::{
-    media_kind_matches_mime, media_mime_for_path, parse_inline_media_refs, ConditionExpr,
-    Diagnostic, MediaRefIr, RefTarget, SourceSpan, WorkspaceIr,
+    media_kind_matches_mime, media_mime_for_path, normalize_git_host, normalize_repo_url,
+    parse_inline_code_refs, parse_inline_media_refs, resolve_code_anchor, CodeAnchorIr,
+    ConditionExpr, Diagnostic, DocBlockIr, MediaRefIr, RefTarget, SequenceStepIr, SourceSpan,
+    WorkspaceIr, WorkspaceMeta,
 };
 use std::collections::{BTreeMap, HashSet};
 #[cfg(feature = "fs")]
@@ -177,6 +179,46 @@ pub fn validate_workspace(ir: &mut WorkspaceIr) {
             for l in &n.links {
                 validate_ref(l, n.span.as_ref(), &symbols, &mut diags);
             }
+            if let Some(dd) = &n.drilldown {
+                if dd.diagram == g.id && dd.element.is_none() {
+                    push_diag(
+                        &mut diags,
+                        "error",
+                        n.span.as_ref(),
+                        format!(
+                            "Node '{}' in graph '{}' cannot drill down into its own graph",
+                            n.id, g.id
+                        ),
+                    );
+                } else {
+                    match symbols.get(&dd.diagram) {
+                        None => push_diag(
+                            &mut diags,
+                            "error",
+                            n.span.as_ref(),
+                            format!(
+                                "Node '{}' in graph '{}' drilldown '@{}' points to unknown diagram",
+                                n.id, g.id, dd.diagram
+                            ),
+                        ),
+                        Some(elems) => {
+                            if let Some(el) = &dd.element
+                                && !elems.contains(el)
+                            {
+                                push_diag(
+                                    &mut diags,
+                                    "warning",
+                                    n.span.as_ref(),
+                                    format!(
+                                        "Node '{}' in graph '{}' drilldown '@{}#{}' points to unknown element '{}'",
+                                        n.id, g.id, dd.diagram, el, el
+                                    ),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
             if let Some(m) = &n.media {
                 validate_media_ref(m, n.span.as_ref(), ir, &mut diags);
             }
@@ -196,6 +238,9 @@ pub fn validate_workspace(ir: &mut WorkspaceIr) {
             }
         }
     }
+
+    // 4a. Detect cross-graph drilldown cycles (warning only)
+    validate_drilldown_cycles(ir, &mut diags);
 
     // 4b. Validate timelines (stages axis) and boards
     for tl in &ir.timelines {
@@ -454,7 +499,233 @@ pub fn validate_workspace(ir: &mut WorkspaceIr) {
         }
     }
 
+    // 7. Validate & normalize repository config and resolve code anchors across all views/docs
+    resolve_and_validate_code_anchors(ir, &mut diags);
+
     ir.diagnostics.extend(diags);
+}
+
+fn resolve_code_list(
+    raw_list: &[String],
+    span: Option<&SourceSpan>,
+    meta: &WorkspaceMeta,
+    diags: &mut Vec<Diagnostic>,
+) -> Vec<CodeAnchorIr> {
+    let mut out = Vec::with_capacity(raw_list.len());
+    for raw in raw_list {
+        let (anchor, item_diags) = resolve_code_anchor(raw, meta);
+        for d in item_diags {
+            push_diag(diags, d.severity, span, d.message);
+        }
+        out.push(anchor);
+    }
+    out
+}
+
+fn validate_inline_code_text(
+    text: &str,
+    span: Option<&SourceSpan>,
+    meta: &WorkspaceMeta,
+    diags: &mut Vec<Diagnostic>,
+) {
+    for raw in parse_inline_code_refs(text) {
+        let (_, item_diags) = resolve_code_anchor(&raw, meta);
+        for d in item_diags {
+            push_diag(diags, d.severity, span, d.message);
+        }
+    }
+}
+
+fn validate_doc_blocks_inline_code(
+    blocks: &[DocBlockIr],
+    fallback_span: Option<&SourceSpan>,
+    meta: &WorkspaceMeta,
+    diags: &mut Vec<Diagnostic>,
+) {
+    for b in blocks {
+        let sp = b.span.as_ref().or(fallback_span);
+        if !b.content.is_empty() {
+            validate_inline_code_text(&b.content, sp, meta, diags);
+        }
+        if !b.children.is_empty() {
+            validate_doc_blocks_inline_code(&b.children, sp, meta, diags);
+        }
+    }
+}
+
+fn resolve_and_validate_code_anchors(ir: &mut WorkspaceIr, diags: &mut Vec<Diagnostic>) {
+    // 1. Validate & normalize workspace git_host
+    if let Some(raw_host) = ir.meta.git_host.clone() {
+        match normalize_git_host(&raw_host) {
+            Ok(clean) => ir.meta.git_host = Some(clean),
+            Err(msg) => push_diag(diags, "error", None, msg),
+        }
+    }
+
+    // 2. Validate & normalize workspace repos
+    let git_host = ir.meta.git_host.clone();
+    for (alias, repo) in ir.meta.repos.iter_mut() {
+        if repo.url.trim().is_empty() {
+            push_diag(
+                diags,
+                "error",
+                repo.span.as_ref(),
+                format!("Repository '{alias}' is missing a 'url'"),
+            );
+        } else {
+            match normalize_repo_url(&repo.url, git_host.as_deref()) {
+                Ok(clean) => repo.url = clean,
+                Err(msg) => push_diag(
+                    diags,
+                    "error",
+                    repo.span.as_ref(),
+                    format!("Repository '{alias}': {msg}"),
+                ),
+            }
+        }
+        if repo.git_ref.trim().is_empty() {
+            push_diag(
+                diags,
+                "error",
+                repo.span.as_ref(),
+                format!("Repository '{alias}' ref cannot be empty"),
+            );
+        }
+    }
+
+    // 3. Clone validated metadata for read-only anchor resolution across all diagrams
+    let meta = ir.meta.clone();
+
+    for d in &ir.decisions {
+        if let Some(note) = &d.note {
+            validate_inline_code_text(note, d.span.as_ref(), &meta, diags);
+        }
+        for opt in &d.options {
+            if let Some(note) = &opt.note {
+                validate_inline_code_text(note, d.span.as_ref(), &meta, diags);
+            }
+        }
+    }
+
+    for g in &mut ir.graphs {
+        let g_span = g.span.clone();
+        for n in &mut g.nodes {
+            let sp = n.span.as_ref().or(g_span.as_ref());
+            n.code_refs = resolve_code_list(&n.code, sp, &meta, diags);
+            if let Some(sub) = &n.sub {
+                validate_inline_code_text(sub, sp, &meta, diags);
+            }
+            if let Some(note) = &n.note {
+                validate_inline_code_text(note, sp, &meta, diags);
+            }
+            if let Some(risk) = &n.risk {
+                validate_inline_code_text(risk, sp, &meta, diags);
+            }
+            if let Some(impact) = &n.impact {
+                validate_inline_code_text(impact, sp, &meta, diags);
+            }
+            for item in &n.meta {
+                validate_inline_code_text(&item.value, sp, &meta, diags);
+            }
+        }
+        for e in &g.edges {
+            if let Some(note) = &e.note {
+                validate_inline_code_text(note, e.span.as_ref().or(g_span.as_ref()), &meta, diags);
+            }
+        }
+    }
+
+    for s in &mut ir.sequences {
+        let s_span = s.span.clone();
+        for p in &mut s.participants {
+            let sp = p.span.as_ref().or(s_span.as_ref());
+            p.code_refs = resolve_code_list(&p.code, sp, &meta, diags);
+        }
+        for step in &mut s.steps {
+            match step {
+                SequenceStepIr::Message {
+                    note,
+                    code,
+                    code_refs,
+                    ..
+                } => {
+                    *code_refs = resolve_code_list(code, s_span.as_ref(), &meta, diags);
+                    if let Some(n) = note {
+                        validate_inline_code_text(n, s_span.as_ref(), &meta, diags);
+                    }
+                }
+                SequenceStepIr::Note { text, .. } => {
+                    validate_inline_code_text(text, s_span.as_ref(), &meta, diags);
+                }
+            }
+        }
+    }
+
+    for er in &mut ir.ers {
+        let er_span = er.span.clone();
+        for ent in &mut er.entities {
+            let sp = ent.span.as_ref().or(er_span.as_ref());
+            ent.code_refs = resolve_code_list(&ent.code, sp, &meta, diags);
+            if let Some(note) = &ent.note {
+                validate_inline_code_text(note, sp, &meta, diags);
+            }
+            for f in &ent.fields {
+                if let Some(note) = &f.note {
+                    validate_inline_code_text(note, sp, &meta, diags);
+                }
+            }
+        }
+    }
+
+    for tl in &mut ir.timelines {
+        let tl_span = tl.span.clone();
+        for lane in &mut tl.lanes {
+            for bar in &mut lane.bars {
+                let sp = bar.span.as_ref().or(tl_span.as_ref());
+                bar.code_refs = resolve_code_list(&bar.code, sp, &meta, diags);
+                if let Some(note) = &bar.note {
+                    validate_inline_code_text(note, sp, &meta, diags);
+                }
+                if let Some(risk) = &bar.risk {
+                    validate_inline_code_text(risk, sp, &meta, diags);
+                }
+            }
+        }
+        for ms in &tl.milestones {
+            if let Some(note) = &ms.note {
+                validate_inline_code_text(note, tl_span.as_ref(), &meta, diags);
+            }
+        }
+    }
+
+    for tb in &mut ir.tables {
+        let tb_span = tb.span.clone();
+        for row in &mut tb.rows {
+            let sp = row.span.as_ref().or(tb_span.as_ref());
+            row.code_refs = resolve_code_list(&row.code, sp, &meta, diags);
+            for cell in &row.cells {
+                validate_inline_code_text(cell, sp, &meta, diags);
+            }
+        }
+    }
+
+    for doc in &ir.docs {
+        validate_doc_blocks_inline_code(&doc.blocks, doc.span.as_ref(), &meta, diags);
+    }
+
+    for bd in &mut ir.boards {
+        let bd_span = bd.span.clone();
+        for item in &mut bd.items {
+            let sp = item.span.as_ref().or(bd_span.as_ref());
+            item.code_refs = resolve_code_list(&item.code, sp, &meta, diags);
+            if !item.description.is_empty() {
+                validate_inline_code_text(&item.description, sp, &meta, diags);
+            }
+            if let Some(steps) = &item.repro_steps {
+                validate_inline_code_text(steps, sp, &meta, diags);
+            }
+        }
+    }
 }
 
 fn is_merged_branch_condition(expr: &ConditionExpr) -> bool {
@@ -657,6 +928,79 @@ fn validate_media_ref(
     }
     #[cfg(not(feature = "fs"))]
     let _ = mount_rel;
+}
+
+type DrilldownEdge<'a> = (&'a str, &'a str, Option<&'a SourceSpan>);
+type DrilldownAdj<'a> = BTreeMap<&'a str, Vec<DrilldownEdge<'a>>>;
+
+/// 检测跨图 `drilldown` 循环引用（如 `A -> B -> A`），仅发 warning 提示作者避免无限嵌套。
+fn validate_drilldown_cycles(ir: &WorkspaceIr, diags: &mut Vec<Diagnostic>) {
+    let mut adj: DrilldownAdj<'_> = BTreeMap::new();
+    for g in &ir.graphs {
+        let entry = adj.entry(g.id.as_str()).or_default();
+        for n in &g.nodes {
+            if let Some(dd) = &n.drilldown
+                && dd.diagram != g.id
+            {
+                entry.push((dd.diagram.as_str(), n.id.as_str(), n.span.as_ref()));
+            }
+        }
+    }
+
+    let mut state: BTreeMap<&str, u8> = BTreeMap::new(); // 0=unvisited, 1=visiting, 2=done
+    let mut reported: HashSet<(String, String)> = HashSet::new();
+
+    #[allow(clippy::too_many_arguments)]
+    fn dfs<'a>(
+        u: &'a str,
+        adj: &DrilldownAdj<'a>,
+        state: &mut BTreeMap<&'a str, u8>,
+        stack: &mut Vec<&'a str>,
+        reported: &mut HashSet<(String, String)>,
+        diags: &mut Vec<Diagnostic>,
+    ) {
+        state.insert(u, 1);
+        stack.push(u);
+        if let Some(edges) = adj.get(u) {
+            for &(v, node_id, span) in edges {
+                match state.get(v).copied().unwrap_or(0) {
+                    1 => {
+                        let key = (u.to_string(), v.to_string());
+                        if reported.insert(key) {
+                            let pos = stack.iter().position(|&x| x == v).unwrap_or(0);
+                            let mut chain: Vec<&str> = stack[pos..].to_vec();
+                            chain.push(v);
+                            push_diag(
+                                diags,
+                                "warning",
+                                span,
+                                format!(
+                                    "Cyclic drilldown detected at node '{}' in graph '{}': {}",
+                                    node_id,
+                                    u,
+                                    chain.join(" -> ")
+                                ),
+                            );
+                        }
+                    }
+                    0 if adj.contains_key(v) => {
+                        dfs(v, adj, state, stack, reported, diags);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        stack.pop();
+        state.insert(u, 2);
+    }
+
+    let keys: Vec<&str> = adj.keys().copied().collect();
+    let mut stack = Vec::new();
+    for k in keys {
+        if state.get(k).copied().unwrap_or(0) == 0 {
+            dfs(k, &adj, &mut state, &mut stack, &mut reported, diags);
+        }
+    }
 }
 
 fn push_diag(

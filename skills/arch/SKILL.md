@@ -35,8 +35,10 @@ If `arch` is missing, direct the user to download a prebuilt binary from `https:
 1. **Branch-as-Node (`choice`)**: Model mutually exclusive alternatives as explicit canvas nodes inside `choice <decision> { option <val> { ... } }`. Inline `when { ... }` overrides inside a node body are **compile errors**.
 2. **Single-Flag Bypasses (`when`)**: Use `when (<flag> == true) { ... }` only for optional additive nodes/edges/rows; avoid merging multiple enum options with `in [...]` or `||` into a single node (triggers compiler warnings).
 3. **Static Cross-Diagram Links**: Link across all 7 view types (`graph`, `sequence`, `er`, `timeline`, `table`, `board`, `doc`) with `@diagram_id#element_id` (or `@diagram_id`). Every reference is statically checked by `arch check`.
-4. **Controlled Media Assets**: Declare `asset <mount>: "./relative/path"` in `workspace.arch` and embed verifiable visual/audio artifacts in `doc` via `@img(mount, "path", crop/tile/grid/scale)` or `@audio(mount, "path")`. Path traversal outside the workspace is rejected.
-5. **Bilingual-Safe Identifiers**: Badges, labels, notes, and column headers support both English and Chinese cleanly. Keep structural IDs ASCII (`snake_case` or `UPPER_SNAKE`).
+4. **Node Subgraph Drill-down (`drilldown` / `subgraph`)**: For composite graph nodes with complex internal steps, declare `drilldown: @<child_diagram_id>` pointing to an independent diagram (`graph`, `sequence`, `doc`, etc.). Studio renders a stacked-card backdrop, a dedicated bottom drill-down bar (click to drill down in place without opening a new tab; double-clicking the node still opens Inspector/comments), a breadcrumb return trail, and collapsible sidebar nesting without double-counting parent graph metrics.
+5. **Controlled Media Assets**: Declare `asset <mount>: "./relative/path"` in `workspace.arch` and embed verifiable visual/audio artifacts in `doc` via `@img(mount, "path", crop/tile/grid/scale)` or `@audio(mount, "path")`. Path traversal outside the workspace is rejected.
+6. **Precision Code Anchors (GitHub / Enterprise GHE)**: Declare `git_host` (optional, defaults to `https://github.com`) and `repo <alias>` mappings in `workspace.arch`, then attach exact line-range anchors (`alias[@ref]:path/to/File.java:10-42` or `#L10-L42`) via `code: [...]` on `graph` nodes, `sequence` participants/messages, `er` entities, `timeline` bars, `board` items, `table` row tails (`@code(...)`), or inline `@code(...)` anywhere in `doc` blocks, table cells, and element notes. Query `arch dsl code` for full syntax.
+7. **Bilingual-Safe Identifiers**: Badges, labels, notes, and column headers support both English and Chinese cleanly. Keep structural IDs ASCII (`snake_case` or `UPPER_SNAKE`).
 
 ---
 
@@ -50,7 +52,7 @@ arch dsl <topic>             # Print exact syntax & examples for one topic
 arch dsl --json <topic>      # Structured JSON manual
 ```
 
-Common topics: `overview`, `workspace`, `decision`, `choice`, `graph`, `layout`, `er`, `timeline`, `sequence`, `table`, `doc`, `board`, `view`, `workflow`.
+Common topics: `overview`, `workspace`, `code`, `decision`, `choice`, `graph`, `layout`, `er`, `timeline`, `sequence`, `table`, `doc`, `board`, `view`, `workflow`.
 
 ---
 

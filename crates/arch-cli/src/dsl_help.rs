@@ -68,19 +68,33 @@ graph main "核心流程" {
     },
     DslTopic {
         id: "workspace",
-        aliases: &["meta", "badge", "badges", "theme"],
-        title: "workspace 元数据与 badge 徽章体系",
-        summary: "定义工作区标题、主题与自定义状态徽章配色/权重",
-        body: r#"# workspace 与 badge 语法
+        aliases: &["meta", "badge", "badges", "theme", "repo", "repos", "ghe", "github"],
+        title: "workspace 元数据、仓库映射（GitHub/GHE）与 badge 徽章体系",
+        summary: "定义工作区标题、主题、静态资产挂载、GitHub/GHE 仓库别名映射与自定义徽章",
+        body: r#"# workspace、仓库映射与 badge 语法
 
 ```arch
 workspace "工作区中文标题" {
   theme: light                  // light | dark
   description: "可选简述"
+  asset media: "./assets"       // 受控只读静态媒体挂载目录
+
+  // 代码仓库配置（供全视图代码锚点生成精确行号跳转链接）
+  // 可选：企业 GHE 主机地址（省略则默认 https://github.com）
+  git_host: "https://git.example.internal"
+  // 简写：继承 git_host，默认 ref = "main"
+  repo core: "org/order-platform"
+  // 完整块：可独立覆盖 url（如指向公有 GitHub）、ref（分支/Tag/Commit）与可选 root 目录前缀
+  repo gateway {
+    url:  "https://github.com/example/api-gateway"
+    ref:  "main"
+    root: "src/main/java"
+  }
 
   // badge <名称> { color: <颜色>, weight: <数值>, icon: <可选> }
   // 内置颜色：red | crimson | amber | yellow | green | blue | purple | cyan | slate
   badge 待确认 { color: slate }
+  badge "?"    { color: amber } // 特殊角标：卡片右上角显示圆形问号图标（不重复占底部徽章位）
   badge 复用   { color: green,   weight: 0 }
   badge 微调   { color: amber,   weight: 1 }
   badge 新开发 { color: red,     weight: 3 }
@@ -92,7 +106,59 @@ workspace "工作区中文标题" {
 ```
 
 - 节点/实体/时间条上通过 `[徽章1, 徽章2]` 引用已定义徽章；第一个徽章决定节点左侧强调色条。
-- 徽章名支持中文或英文标识符，无需引号；含空格时可用双引号包裹。"#,
+- 徽章名支持中文或英文标识符，无需引号；含空格或特殊符号（如 `"?"`）时用双引号包裹。
+- 特殊徽章 `["?"]` 会自动在节点卡片右上角渲染圆形填充问号角标（配色跟随 `badge "?"` 定义），适合标记与主干无连线依赖的独立待确认事项卡。
+- 仓库配置与全视图代码锚点详见 `arch dsl code`。"#,
+    },
+    DslTopic {
+        id: "code",
+        aliases: &["code_anchor", "anchor", "anchors", "git"],
+        title: "code 精确行号代码锚点与 GitHub / GHE 全视图跳转",
+        summary: "配置 GitHub / 企业 GHE 仓库别名，在全部 7 类视图与文档中精确锚定文件与行号范围",
+        body: r#"# code 精确行号代码锚点（全视图与文档通用）
+
+## 1. 在 `workspace.arch` 中声明仓库（GitHub / 企业 GHE）
+```arch
+workspace "项目标题" {
+  // 可选：企业 GHE 主机地址；省略时默认 https://github.com
+  git_host: "https://git.example.internal"
+
+  // 多仓别名（简写继承 git_host，默认 ref = "main"）
+  repo core: "org/order-platform"
+
+  // 完整声明：支持独立 url（可混用 GHE 与 GitHub）、分支/Tag/Commit 锁定及 root 目录前缀
+  repo gateway {
+    url:  "https://github.com/example/api-gateway"
+    ref:  "main"
+    root: "src/main/java"
+  }
+
+  // 单仓项目也可直接省略别名（自动注册为 default）：
+  // repo "org/my-single-repo"
+}
+```
+
+## 2. 代码锚点字符串格式（100% 兼容旧纯文本）
+- 仓库别名 + 相对路径 + 行号区间：`"core:order-service/src/OrderStateMachine.java:88-164"`
+- 单行锚点与 `#L` 写法兼容：`"core:src/App.java:42"` 或 `"core:src/App.java#L42-L98"`
+- 单条覆盖分支/Tag/Commit（防行号漂移）：`"core@v2.4.0:src/SplitLedgerService.java#L18-L90"`
+- 完整外链透传：`"https://github.com/org/repo/blob/main/src/lib.rs#L10-L25"`
+- 单仓缺省路径（当存在 `default` 或仅声明 1 个仓库且含 `/`）：`"src/main.rs:10-25"`
+- 旧式纯类名或路由（如 `"OrderService.java"`、`"POST /ops/sync"`）：自动降级为纯文本展示，不产生 404 假链接。
+
+## 3. 全 7 类视图与文档接入方式
+1. **结构化 `code: [...]` 属性**：支持 `graph` 节点、`sequence` 参与方与消息、`er` 实体、`timeline` 任务条、`board` 种子卡片；`table` 行尾支持 `@code("...")`。
+2. **正文内联 `@code(...)` 芯片**：支持 `doc`（`markdown` / `callout` / `row`）、`table` 单元格、以及所有图元的 `note` / `risk` / `sub` / `meta` / `description` / `repro_steps` 正文：
+   ```arch
+   callout info "核心实现定位" {
+     """
+     状态机入口见 @code("core:order-service/src/OrderStateMachine.java:88-164")，
+     网关鉴权见 @code(gateway:com/example/gateway/GatewayAuthFilter.java:45-112)。
+     """
+   }
+   ```
+3. **四端与导出一致**：Web Server、浏览器 WASM、原生桌面 GUI（经受控 `open_external` IPC 拉起系统浏览器）与离线 Markdown/HTML 导出均自动生成可点击的 `.../blob/{ref}/{path}#L{start}-L{end}` 链接。
+4. **静态校验（`arch check`）**：自动校验非法 URL 协议（仅允许 `http://`/`https://`）、路径穿越 `..`、非法行号范围（`0` 或 `end < start`），并对未知 `repo` 别名发出告警。"#,
     },
     DslTopic {
         id: "decision",
@@ -164,8 +230,9 @@ graph checkout_flow "订单履约架构图" {
       note:  "侧栏详情详细说明"
       risk:  "告警提示（卡片右上角显示风险图标）"
       impact: "影响面说明"
-      code:  ["GatewayAuthFilter.java", "RouteConfig.yaml"]
+      code:  ["gateway:com/example/GatewayAuthFilter.java:45-112", "core:config/RouteConfig.yaml:1-40"]
       jira:  [ARCH-101]
+      drilldown: @gateway_detail // 可选（别名 subgraph）：指向内部细化子图，点击底栏原位下钻并带面包屑返回
       link:  [@checkout_seq#GW, @task_catalog#T_GW]
     }
     N_DB "订单主库" [底座] { shape: db, sub: "MySQL 8.0" }
@@ -190,8 +257,9 @@ graph checkout_flow "订单履约架构图" {
 - `<->` ：双向依赖（`both`）
 - `~~~` ：隐藏排版约束边（`hidden`）
 
-## 结构化摘要（`meta`）与自动反向引用（Backlinks）
+## 结构化摘要（`meta`）、子图下钻（`drilldown`）与自动反向引用（Backlinks）
 - 在节点中使用 `meta { 键: "值" }` 可按声明顺序在卡片正面渲染结构化摘要行（如 `范围` / `关系` / `输出`），同时在检视器、SVG 与 Markdown 导出中完整保留。
+- **节点子图下钻（`drilldown` / `subgraph`）**：对内部含多步流转或分支的复合节点，可声明 `drilldown: @<diagram_id>`（或 `@<diagram_id>#<elem>`），指向另一张独立 `graph`/`sequence`/`er`/`timeline`/`table`/`doc`/`board`。画布卡片自动呈现双层背板与底部通栏子图入口（单击底栏原位下钻，双击节点仍打开详情与评论），并自带顶栏面包屑返回与默认收起的大纲层级归属；由于子图为独立图谱，父图 `metrics` 与 `chart` 工量统计不会重复叠加子图节点。编译器自动校验目标存在性、拦截自引用（`error`）并告警跨图循环下钻（`warning`）。
 - 任意 `table` 行尾声明 `@ref(@<graph_id>#<node_id>)` 时，画布会自动为对应节点聚合动态计数胶囊（随决策状态实时变化）；点击胶囊即可在分屏表格中一键联动筛选出该节点关联的全部行。"#,
     },
     DslTopic {
@@ -268,7 +336,7 @@ layout {
 }
 ```
 
-- 推荐常规架构图使用 `canvas { mode: col(...) }` 纵向堆叠阶段 `group`，每个阶段内用 `row(gap: 20~36, align: stretch), width: full` 保持单行规整。
+- 推荐常规架构图使用 `canvas { mode: col(...) }` 纵向堆叠阶段 `group`，每个阶段内用 `row(gap: 20~36, align: stretch), width: full` 保持单行规整；多行或蛇形编排使用 `grid(cols: N, gap: [x, y]), width: full`（默认 `align: stretch` 同排等高、单列同宽，消除横向直连折弯），并可对节点声明 `at: [row, col]`（1-based）显式排布。
 - 属于同一 `choice` 块的分支节点在对比态会自动包入轻量互斥决策槽，无需手工微调坐标。"#,
     },
     DslTopic {
@@ -398,7 +466,7 @@ table scope_choices "方案对照表" {
 ```
 
 - 单元格内写 `[徽章名]` 会自动渲染为与 `workspace` 配色一致的胶囊徽章。
-- 行尾可附 `#ROW_ID`（供其他视图 `@table_id#ROW_ID` 反链）、`@when(...)`（随决策灰显或隐藏）与 `@ref(...)`（双向联动：既可在表格中点击跳往图谱元素，也会自动在目标图谱节点卡片生成计数胶囊，点击胶囊反过来按该节点筛选本表）。"#,
+- 行尾可附 `#ROW_ID`（供其他视图 `@table_id#ROW_ID` 反链）、`@when(...)`（随决策灰显或隐藏）、`@ref(...)`（双向联动：既可在表格中点击跳往图谱元素，也会自动在目标图谱节点卡片生成计数胶囊）与 `@code("alias:path:start-end")`（行级精确代码锚点，单元格内也支持直接写 `@code(...)`）。"#,
     },
     DslTopic {
         id: "doc",

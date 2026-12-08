@@ -78,6 +78,7 @@ fn export_showcase_plan_b_zip_matches_outline_and_roundtrips() {
         &format!("{DIR_DOCS}/arch_notes.md"),
         &format!("{DIR_DOCS}/delivery_summary.md"),
         &format!("{DIR_ASSETS}/checkout_flow.svg"),
+        &format!("{DIR_ASSETS}/order_core_detail.svg"),
         &format!("{DIR_ASSETS}/batch_dag.svg"),
         &format!("{DIR_ASSETS}/daily_schedule.svg"),
         &format!("{DIR_ASSETS}/release_roadmap.svg"),
@@ -93,7 +94,7 @@ fn export_showcase_plan_b_zip_matches_outline_and_roundtrips() {
     for p in expected {
         assert!(paths.contains(p), "missing exported file: {p}");
     }
-    assert_eq!(bundle.stats.svg_count, 11);
+    assert_eq!(bundle.stats.svg_count, 12);
     assert!(bundle.stats.fallback_diagrams.is_empty());
 
     // Verify README includes both open and resolved comments
@@ -123,8 +124,22 @@ fn export_showcase_plan_b_zip_matches_outline_and_roundtrips() {
     )
     .unwrap();
     assert!(graph_md.contains("![订单履约核心架构演进](../assets/checkout_flow.svg)"));
+    assert!(graph_md.contains("子图:"));
+    assert!(graph_md.contains("./order_core_detail.md"));
     assert!(graph_md.contains("../02-时间轴与模型/er_model.md#orders"));
     assert!(graph_md.contains("c_open_01"));
+
+    let sub_md = std::str::from_utf8(
+        &bundle
+            .files
+            .iter()
+            .find(|f| f.rel_path == format!("{DIR_GRAPHS}/order_core_detail.md"))
+            .unwrap()
+            .content,
+    )
+    .unwrap();
+    assert!(sub_md.contains("所属上级节点"));
+    assert!(sub_md.contains("./checkout_flow.md#n_ord"));
 
     // Verify doc MD converts callouts into standard blockquotes (no proprietary [!NOTE] syntax)
     let doc_md = std::str::from_utf8(
@@ -206,7 +221,7 @@ fn export_plan_a_fallback_omits_assets_and_keeps_pure_gfm() {
     };
     let bundle = build_export_bundle(&loaded.ir, &loaded.state.decisions, &loaded.comments, &opts);
     assert_eq!(bundle.stats.svg_count, 0);
-    assert_eq!(bundle.stats.fallback_diagrams.len(), 6);
+    assert_eq!(bundle.stats.fallback_diagrams.len(), 7);
     assert!(bundle
         .files
         .iter()

@@ -1,9 +1,11 @@
+pub mod code;
 pub mod diagrams;
 pub mod expr;
 pub mod layout;
 pub mod media;
 pub mod sidecar;
 
+pub use code::*;
 pub use diagrams::*;
 pub use expr::*;
 pub use layout::*;
@@ -13,7 +15,7 @@ pub use sidecar::*;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SourceSpan {
     pub file: String,
@@ -115,6 +117,12 @@ pub struct WorkspaceMeta {
     /// 受控只读静态媒体挂载目录：`alias -> relative_path_from_workspace`
     #[serde(default)]
     pub assets: BTreeMap<String, String>,
+    /// 默认 Git 代码托管主机（省略时默认为 `https://github.com`，企业 GHE 可设为 `https://ghe.example.com`）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_host: Option<String>,
+    /// 代码仓库别名映射（`alias -> RepoDef`），供全工作区代码锚点解析为精确行号跳转链接
+    #[serde(default)]
+    pub repos: BTreeMap<String, RepoDef>,
 }
 
 fn default_theme() -> String {

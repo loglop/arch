@@ -1,17 +1,23 @@
 import React, { useCallback, useRef, useState } from 'react';
 import { Tooltip } from '@base-ui/react/tooltip';
 import {
+  Columns,
+  Copy,
   Database,
   FileText,
   FlowArrow,
   Graph,
   Kanban,
+  Rows,
   Table as TableIcon,
   Timer,
   X,
+  XCircle,
 } from '@phosphor-icons/react';
 import type { ViewIr, WorkspaceIr } from '../types/arch';
+import { formatViewCopyId } from '../lib/copyId';
 import { useI18n } from '../lib/i18n';
+import { ArchContextMenu, type ArchContextMenuEntry } from './ArchContextMenu';
 
 export type WorkbenchItemKind = 'graph' | 'timeline' | 'er' | 'sequence' | 'table' | 'doc' | 'board';
 
@@ -232,6 +238,92 @@ export function closePaneInTree(
   };
 }
 
+/** 关闭指定分屏内除目标页签之外的其他页签。 */
+export function closeOtherTabsInPane(
+  tree: SplitNode,
+  paneId: string,
+  keepTabId: string
+): SplitNode {
+  const apply = (n: SplitNode): SplitNode => {
+    if (n.type === 'leaf') {
+      if (n.id !== paneId) return n;
+      const kept = n.tabs.filter((t) => t.id === keepTabId);
+      if (kept.length === 0) return n;
+      return { ...n, tabs: kept, activeTabId: keepTabId };
+    }
+    return { ...n, first: apply(n.first), second: apply(n.second) };
+  };
+  return apply(tree);
+}
+
+/** 关闭指定分屏内目标页签右侧的全部页签。 */
+export function closeTabsToRightInPane(
+  tree: SplitNode,
+  paneId: string,
+  tabId: string
+): SplitNode {
+  const apply = (n: SplitNode): SplitNode => {
+    if (n.type === 'leaf') {
+      if (n.id !== paneId) return n;
+      const idx = n.tabs.findIndex((t) => t.id === tabId);
+      if (idx === -1 || idx >= n.tabs.length - 1) return n;
+      const nextTabs = n.tabs.slice(0, idx + 1);
+      const activeStillExists = nextTabs.some((t) => t.id === n.activeTabId);
+      return {
+        ...n,
+        tabs: nextTabs,
+        activeTabId: activeStillExists ? n.activeTabId : tabId,
+      };
+    }
+    return { ...n, first: apply(n.first), second: apply(n.second) };
+  };
+  return apply(tree);
+}
+
+/** 将视图直接打开到当前活跃分屏右侧的新建分屏中（用于大纲右键「在右侧分屏打开」）。 */
+export function openTabInRightSplit(
+  tree: SplitNode | null,
+  activePaneId: string | null,
+  tab: WorkbenchTab
+): { tree: SplitNode; activePaneId: string } {
+  if (!tree) {
+    const leaf = createSinglePaneTree([tab], tab.id) as LeafPane;
+    return { tree: leaf, activePaneId: leaf.id };
+  }
+  const existing = findPaneContainingTab(tree, tab.id);
+  const targetPaneId =
+    (activePaneId && findPaneById(tree, activePaneId)?.id) ?? collectAllLeaves(tree)[0]?.id ?? '';
+
+  if (existing) {
+    if (existing.id === targetPaneId && existing.tabs.length <= 1) {
+      return { tree: activateTabInTree(tree, existing.id, tab.id), activePaneId: existing.id };
+    }
+    return moveOrSplitTabInTree(tree, existing.id, tab.id, targetPaneId, 'right');
+  }
+
+  const newLeaf: LeafPane = {
+    type: 'leaf',
+    id: nextId('pane'),
+    tabs: [tab],
+    activeTabId: tab.id,
+  };
+  const split = (n: SplitNode): SplitNode => {
+    if (n.type === 'leaf') {
+      if (n.id !== targetPaneId) return n;
+      return {
+        type: 'split',
+        id: nextId('split'),
+        direction: 'horizontal',
+        ratio: 0.5,
+        first: n,
+        second: newLeaf,
+      };
+    }
+    return { ...n, first: split(n.first), second: split(n.second) };
+  };
+  return { tree: split(tree), activePaneId: newLeaf.id };
+}
+
 export function moveOrSplitTabInTree(
   tree: SplitNode,
   sourcePaneId: string,
@@ -450,7 +542,10 @@ interface SplitWorkbenchProps {
   onActivatePane: (paneId: string) => void;
   onSelectTab: (paneId: string, tabId: string) => void;
   onCloseTab: (paneId: string, tabId: string) => void;
+  onCloseOtherTabs?: (paneId: string, tabId: string) => void;
+  onCloseRightTabs?: (paneId: string, tabId: string) => void;
   onClosePane: (paneId: string) => void;
+  onCopyText?: (text: string) => void;
   onDropTab: (
     sourcePaneId: string,
     tabId: string,
@@ -469,7 +564,10 @@ export function SplitWorkbench({
   onActivatePane,
   onSelectTab,
   onCloseTab,
+  onCloseOtherTabs,
+  onCloseRightTabs,
   onClosePane,
+  onCopyText,
   onDropTab,
   onResizeSplit,
   renderTabContent,
@@ -513,7 +611,10 @@ export function SplitWorkbench({
         onActivatePane={onActivatePane}
         onSelectTab={onSelectTab}
         onCloseTab={onCloseTab}
+        onCloseOtherTabs={onCloseOtherTabs}
+        onCloseRightTabs={onCloseRightTabs}
         onClosePane={onClosePane}
+        onCopyText={onCopyText}
         onDropTab={(srcPane, tabId, tgtPane, zone, beforeId) => {
           onDropTab(srcPane, tabId, tgtPane, zone, beforeId);
           clearDrag();
@@ -539,7 +640,10 @@ function SplitNodeView({
   onActivatePane,
   onSelectTab,
   onCloseTab,
+  onCloseOtherTabs,
+  onCloseRightTabs,
   onClosePane,
+  onCopyText,
   onDropTab,
   onResizeSplit,
   renderTabContent,
@@ -557,7 +661,10 @@ function SplitNodeView({
   onActivatePane: (paneId: string) => void;
   onSelectTab: (paneId: string, tabId: string) => void;
   onCloseTab: (paneId: string, tabId: string) => void;
+  onCloseOtherTabs?: (paneId: string, tabId: string) => void;
+  onCloseRightTabs?: (paneId: string, tabId: string) => void;
   onClosePane: (paneId: string) => void;
+  onCopyText?: (text: string) => void;
   onDropTab: (
     sourcePaneId: string,
     tabId: string,
@@ -619,7 +726,10 @@ function SplitNodeView({
             onActivatePane={onActivatePane}
             onSelectTab={onSelectTab}
             onCloseTab={onCloseTab}
+            onCloseOtherTabs={onCloseOtherTabs}
+            onCloseRightTabs={onCloseRightTabs}
             onClosePane={onClosePane}
+            onCopyText={onCopyText}
             onDropTab={onDropTab}
             onResizeSplit={onResizeSplit}
             renderTabContent={renderTabContent}
@@ -652,7 +762,10 @@ function SplitNodeView({
             onActivatePane={onActivatePane}
             onSelectTab={onSelectTab}
             onCloseTab={onCloseTab}
+            onCloseOtherTabs={onCloseOtherTabs}
+            onCloseRightTabs={onCloseRightTabs}
             onClosePane={onClosePane}
+            onCopyText={onCopyText}
             onDropTab={onDropTab}
             onResizeSplit={onResizeSplit}
             renderTabContent={renderTabContent}
@@ -766,71 +879,136 @@ function SplitNodeView({
           }}
           className="flex min-w-0 flex-1 items-stretch overflow-x-auto pl-1"
         >
-          {node.tabs.map((tab) => {
+          {node.tabs.map((tab, tabIdx) => {
             const isCur = tab.id === activeTab?.id;
             const label = lookupWorkbenchTitle(ir, tab.kind, tab.targetId);
+            const hasOthers = node.tabs.length > 1;
+            const hasRight = tabIdx < node.tabs.length - 1;
+            const viewCopyId = formatViewCopyId(tab.kind, tab.targetId);
+            const tabMenuItems: ArchContextMenuEntry[] = [
+              { kind: 'label', id: 'lbl', text: viewCopyId },
+              ...(onCopyText
+                ? [
+                    {
+                      kind: 'item' as const,
+                      id: 'copy-id',
+                      label: t('contextMenu.copyViewId'),
+                      icon: <Copy size={13} aria-hidden="true" />,
+                      onSelect: () => onCopyText(viewCopyId),
+                    },
+                    { kind: 'separator' as const, id: 'sep-copy' },
+                  ]
+                : []),
+              {
+                kind: 'item',
+                id: 'split-right',
+                label: t('contextMenu.splitRight'),
+                icon: <Columns size={13} aria-hidden="true" />,
+                disabled: !hasOthers,
+                onSelect: () => onDropTab(node.id, tab.id, node.id, 'right'),
+              },
+              {
+                kind: 'item',
+                id: 'split-down',
+                label: t('contextMenu.splitDown'),
+                icon: <Rows size={13} aria-hidden="true" />,
+                disabled: !hasOthers,
+                onSelect: () => onDropTab(node.id, tab.id, node.id, 'bottom'),
+              },
+              { kind: 'separator', id: 'sep-close' },
+              {
+                kind: 'item',
+                id: 'close',
+                label: t('contextMenu.closeTab'),
+                icon: <X size={13} aria-hidden="true" />,
+                onSelect: () => onCloseTab(node.id, tab.id),
+              },
+              {
+                kind: 'item',
+                id: 'close-others',
+                label: t('contextMenu.closeOtherTabs'),
+                disabled: !hasOthers || !onCloseOtherTabs,
+                onSelect: () => onCloseOtherTabs?.(node.id, tab.id),
+              },
+              {
+                kind: 'item',
+                id: 'close-right',
+                label: t('contextMenu.closeRightTabs'),
+                disabled: !hasRight || !onCloseRightTabs,
+                onSelect: () => onCloseRightTabs?.(node.id, tab.id),
+              },
+              {
+                kind: 'item',
+                id: 'close-all',
+                label: t('contextMenu.closeAllTabs'),
+                icon: <XCircle size={13} aria-hidden="true" />,
+                danger: true,
+                onSelect: () => onClosePane(node.id),
+              },
+            ];
             return (
-              <div
-                key={tab.id}
-                role="tab"
-                aria-selected={isCur}
-                draggable
-                data-tab-id={tab.id}
-                onDragStart={(ev) => {
-                  const payload: DragPayload = { paneId: node.id, tabId: tab.id };
-                  ev.dataTransfer.effectAllowed = 'move';
-                  ev.dataTransfer.setData('application/x-arch-tab', JSON.stringify(payload));
-                  ev.dataTransfer.setData('text/plain', JSON.stringify(payload));
-                  onStartDrag(payload);
-                }}
-                onDragEnd={onEndDrag}
-                onDragOver={(ev) => {
-                  const payload = parsePayload(ev.dataTransfer);
-                  if (!payload) return;
-                  ev.preventDefault();
-                  ev.stopPropagation();
-                }}
-                onDrop={(ev) => {
-                  const payload = parsePayload(ev.dataTransfer);
-                  if (!payload) return;
-                  ev.preventDefault();
-                  ev.stopPropagation();
-                  onDropTab(payload.paneId, payload.tabId, node.id, 'center', tab.id);
-                }}
-                onClick={() => onSelectTab(node.id, tab.id)}
-                onAuxClick={(ev) => {
-                  if (ev.button === 1) {
+              <ArchContextMenu key={tab.id} items={tabMenuItems}>
+                <div
+                  role="tab"
+                  aria-selected={isCur}
+                  draggable
+                  data-tab-id={tab.id}
+                  onDragStart={(ev) => {
+                    const payload: DragPayload = { paneId: node.id, tabId: tab.id };
+                    ev.dataTransfer.effectAllowed = 'move';
+                    ev.dataTransfer.setData('application/x-arch-tab', JSON.stringify(payload));
+                    ev.dataTransfer.setData('text/plain', JSON.stringify(payload));
+                    onStartDrag(payload);
+                  }}
+                  onDragEnd={onEndDrag}
+                  onDragOver={(ev) => {
+                    const payload = parsePayload(ev.dataTransfer);
+                    if (!payload) return;
                     ev.preventDefault();
-                    onCloseTab(node.id, tab.id);
-                  }
-                }}
-                className={[
-                  'group relative flex max-w-[240px] shrink-0 items-center gap-1.5 border-r border-slate-200/70 px-3 text-[13px] select-none transition-colors duration-150 cursor-pointer',
-                  isCur
-                    ? 'bg-white font-semibold text-slate-900 after:absolute after:inset-x-0 after:top-0 after:h-[2px] after:bg-blue-600'
-                    : 'text-slate-600 hover:bg-white/70 hover:text-slate-900',
-                  draggingId === tab.id ? 'opacity-45' : '',
-                ].join(' ')}
-              >
-                <span className={isCur ? 'text-blue-600' : 'text-slate-400'}>
-                  <TabIcon kind={tab.kind} />
-                </span>
-                <span className="truncate">{label}</span>
-                <button
-                  type="button"
-                  aria-label={t('workbench.closeTabAria', { label })}
-                  onClick={(ev) => {
                     ev.stopPropagation();
-                    onCloseTab(node.id, tab.id);
+                  }}
+                  onDrop={(ev) => {
+                    const payload = parsePayload(ev.dataTransfer);
+                    if (!payload) return;
+                    ev.preventDefault();
+                    ev.stopPropagation();
+                    onDropTab(payload.paneId, payload.tabId, node.id, 'center', tab.id);
+                  }}
+                  onClick={() => onSelectTab(node.id, tab.id)}
+                  onAuxClick={(ev) => {
+                    if (ev.button === 1) {
+                      ev.preventDefault();
+                      onCloseTab(node.id, tab.id);
+                    }
                   }}
                   className={[
-                    'ml-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-slate-400 transition-colors duration-150 hover:bg-slate-200/70 hover:text-slate-800 cursor-pointer',
-                    isCur ? 'opacity-80 hover:opacity-100' : 'opacity-0 group-hover:opacity-100',
+                    'group relative flex max-w-[240px] shrink-0 items-center gap-1.5 border-r border-slate-200/70 px-3 text-[13px] select-none transition-colors duration-150 cursor-pointer',
+                    isCur
+                      ? 'bg-white font-semibold text-slate-900 after:absolute after:inset-x-0 after:top-0 after:h-[2px] after:bg-blue-600'
+                      : 'text-slate-600 hover:bg-white/70 hover:text-slate-900',
+                    draggingId === tab.id ? 'opacity-45' : '',
                   ].join(' ')}
                 >
-                  <X size={12} aria-hidden="true" />
-                </button>
-              </div>
+                  <span className={isCur ? 'text-blue-600' : 'text-slate-400'}>
+                    <TabIcon kind={tab.kind} />
+                  </span>
+                  <span className="truncate">{label}</span>
+                  <button
+                    type="button"
+                    aria-label={t('workbench.closeTabAria', { label })}
+                    onClick={(ev) => {
+                      ev.stopPropagation();
+                      onCloseTab(node.id, tab.id);
+                    }}
+                    className={[
+                      'ml-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-slate-400 transition-colors duration-150 hover:bg-slate-200/70 hover:text-slate-800 cursor-pointer',
+                      isCur ? 'opacity-80 hover:opacity-100' : 'opacity-0 group-hover:opacity-100',
+                    ].join(' ')}
+                  >
+                    <X size={12} aria-hidden="true" />
+                  </button>
+                </div>
+              </ArchContextMenu>
             );
           })}
         </div>

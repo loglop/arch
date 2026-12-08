@@ -1,3 +1,4 @@
+use crate::code::CodeAnchorIr;
 use crate::expr::ConditionExpr;
 use crate::layout::LayoutSpec;
 use crate::media::MediaRefIr;
@@ -107,10 +108,16 @@ pub struct NodeIr {
     pub impact: Option<String>,
     #[serde(default)]
     pub code: Vec<String>,
+    /// 编译阶段结合 `workspace.repos` 解析出的结构化代码锚点（含行号范围与外链）
+    #[serde(default)]
+    pub code_refs: Vec<CodeAnchorIr>,
     #[serde(default)]
     pub jira: Vec<String>,
     #[serde(default)]
     pub links: Vec<RefTarget>,
+    /// 节点下钻子图引用（指向另一张独立 graph/sequence/er/timeline/table/doc/board）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drilldown: Option<RefTarget>,
     #[serde(default)]
     pub media: Option<MediaRefIr>,
     #[serde(default)]
@@ -176,6 +183,10 @@ pub struct ParticipantIr {
     #[serde(default)]
     pub badges: Vec<String>,
     #[serde(default)]
+    pub code: Vec<String>,
+    #[serde(default)]
+    pub code_refs: Vec<CodeAnchorIr>,
+    #[serde(default)]
     pub links: Vec<RefTarget>,
     #[serde(default)]
     pub span: Option<SourceSpan>,
@@ -193,6 +204,10 @@ pub enum SequenceStepIr {
         label: String,
         #[serde(default)]
         note: Option<String>,
+        #[serde(default)]
+        code: Vec<String>,
+        #[serde(default)]
+        code_refs: Vec<CodeAnchorIr>,
         #[serde(default)]
         when: Option<ConditionExpr>,
     },
@@ -233,6 +248,10 @@ pub struct EntityIr {
     pub badges: Vec<String>,
     #[serde(default)]
     pub note: Option<String>,
+    #[serde(default)]
+    pub code: Vec<String>,
+    #[serde(default)]
+    pub code_refs: Vec<CodeAnchorIr>,
     #[serde(default)]
     pub fields: Vec<EntityFieldIr>,
     #[serde(default)]
@@ -337,6 +356,10 @@ pub struct TimelineBarIr {
     #[serde(default)]
     pub tentative: bool,
     #[serde(default)]
+    pub code: Vec<String>,
+    #[serde(default)]
+    pub code_refs: Vec<CodeAnchorIr>,
+    #[serde(default)]
     pub links: Vec<RefTarget>,
     #[serde(default)]
     pub when: Option<ConditionExpr>,
@@ -384,6 +407,10 @@ pub struct TableRowIr {
     pub when: Option<ConditionExpr>,
     #[serde(default)]
     pub refs: Vec<RefTarget>,
+    #[serde(default)]
+    pub code: Vec<String>,
+    #[serde(default)]
+    pub code_refs: Vec<CodeAnchorIr>,
     #[serde(default)]
     pub span: Option<SourceSpan>,
 }
@@ -601,6 +628,10 @@ pub struct BoardSeedItemIr {
     pub repro_steps: Option<String>,
     #[serde(default)]
     pub target: Option<RefTarget>,
+    #[serde(default)]
+    pub code: Vec<String>,
+    #[serde(default)]
+    pub code_refs: Vec<CodeAnchorIr>,
     #[serde(default)]
     pub when: Option<ConditionExpr>,
     #[serde(default)]

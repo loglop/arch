@@ -3,9 +3,11 @@ import { Dialog } from '@base-ui/react/dialog';
 import { Menu } from '@base-ui/react/menu';
 import { Tooltip } from '@base-ui/react/tooltip';
 import {
+  ArrowLeft,
   ArrowsClockwise,
   BookmarkSimple,
   CaretDown,
+  CaretRight,
   ChatCircleDots,
   Check,
   CheckCircle,
@@ -72,6 +74,12 @@ import {
   getArchSkillMarkdown,
 } from './lib/agentSkill';
 import { enforceConfirmedDecisions, evalCondition, findDocBlock } from './lib/eval';
+import {
+  buildDrilldownParentMap,
+  deriveStaticBreadcrumbTrail,
+  resolveDiagramMeta,
+  type DrilldownStep,
+} from './lib/drilldown';
 import { useI18n } from './lib/i18n';
 import { useTheme } from './lib/theme';
 import { GraphCanvas } from './components/GraphCanvas';
@@ -79,18 +87,21 @@ import { ErCanvas } from './components/ErCanvas';
 import { BoardView } from './components/BoardView';
 import { DocView, SequenceView, TableView, TimelineView } from './components/RichDiagrams';
 import { StudioSidebar } from './components/StudioSidebar';
-import { InspectorDrawer, type DrawerMode } from './components/InspectorDrawer';
+import { CommentsDrawer, InspectorDrawer } from './components/InspectorDrawer';
 import { ServerFolderBrowserDialog } from './components/ServerFolderBrowserDialog';
 import {
   activateTabInTree,
   buildTreeFromView,
+  closeOtherTabsInPane,
   closePaneInTree,
   closeTabInTree,
+  closeTabsToRightInPane,
   collectAllLeaves,
   createSinglePaneTree,
   findPaneById,
   makeTab,
   moveOrSplitTabInTree,
+  openTabInRightSplit,
   openTabInTree,
   sanitizeSplitTree,
   SplitWorkbench,
@@ -276,6 +287,8 @@ export function App() {
   // Selection & Inspector / All Comments Drawer
   const [selectedTarget, setSelectedTarget] = useState<CommentTarget | null>(null);
   const [tableRefFilters, setTableRefFilters] = useState<Record<string, TableRefFilter>>({});
+  /** 按宿主 Tab ID 维护同 Tab 原位下钻栈，下钻子图不新开 Tab。 */
+  const [tabDrilldowns, setTabDrilldowns] = useState<Record<string, DrilldownStep[]>>({});
   const [focusRequest, setFocusRequest] = useState<FocusRequest | null>(null);
   const [showResolved, setShowResolved] = useState(false);
   const [toast, setToast] = useState<{ kind: 'info' | 'err'; text: string } | null>(null);
@@ -285,7 +298,7 @@ export function App() {
     typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
   );
   const [inspectorOpen, setInspectorOpen] = useState(false);
-  const [drawerMode, setDrawerMode] = useState<DrawerMode>('comments');
+  const [commentsOpen, setCommentsOpen] = useState(false);
   const [showWorkspaceHub, setShowWorkspaceHub] = useState(false);
 
   // Modals & server directory browser
@@ -307,11 +320,14 @@ export function App() {
     open: boolean;
     file: string;
     content: string;
+    highlightLine?: number;
   }>({
     open: false,
     file: '',
     content: '',
   });
+  const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
+  const [diagnosticFilter, setDiagnosticFilter] = useState<'all' | 'error' | 'warning'>('all');
 
   const notify = useCallback((text: string, kind: 'info' | 'err' = 'info') => {
     setToast({ kind, text });
@@ -487,11 +503,22 @@ export function App() {
     setSelectedTarget(t);
   }, []);
 
-  const handleInspectTarget = useCallback((t: CommentTarget) => {
-    setSelectedTarget(t);
-    setDrawerMode('inspect');
+  const handleInspectTarget = useCallback((target: CommentTarget) => {
+    setSelectedTarget(target);
     setInspectorOpen(true);
+    if (window.innerWidth < 1280) {
+      setCommentsOpen(false);
+    }
   }, []);
+
+  const handleCopyWithToast = useCallback(
+    (text: string) => {
+      copyText(text)
+        .then(() => notify(t('toast.copiedId', { text })))
+        .catch(() => {});
+    },
+    [notify, t]
+  );
 
   useEffect(() => {
     const onKeyDown = (ev: KeyboardEvent) => {
@@ -507,8 +534,27 @@ export function App() {
   const handleOpenWorkbenchItem = useCallback(
     (kind: WorkbenchItemKind, targetId: string) => {
       const tab = makeTab(kind, targetId);
+      // 从侧栏显式点击某图谱时，若该 Tab 正停留在子图下钻态，重置回该图谱顶层
+      setTabDrilldowns((prev) => {
+        if (!(tab.id in prev)) return prev;
+        const next = { ...prev };
+        delete next[tab.id];
+        return next;
+      });
       setSplitTree((prev) => {
         const res = openTabInTree(prev, activePaneId, tab);
+        setActivePaneId(res.activePaneId);
+        return res.tree;
+      });
+    },
+    [activePaneId]
+  );
+
+  const handleOpenWorkbenchItemSplitRight = useCallback(
+    (kind: WorkbenchItemKind, targetId: string) => {
+      const tab = makeTab(kind, targetId);
+      setSplitTree((prev) => {
+        const res = openTabInRightSplit(prev, activePaneId, tab);
         setActivePaneId(res.activePaneId);
         return res.tree;
       });
@@ -686,6 +732,143 @@ export function App() {
       return next;
     });
   }, []);
+
+  const drilldownParentMap = useMemo(
+    () => (bundle ? buildDrilldownParentMap(bundle.ir) : new Map()),
+    [bundle]
+  );
+
+  // 切换工作区时重置全部原位下钻栈
+  useEffect(() => {
+    setTabDrilldowns({});
+  }, [activeWorkspacePath]);
+
+  const handleDrilldown = useCallback(
+    (fromGraphId: string, fromNodeId: string, ref: RefTarget, hostTabId?: string) => {
+      if (!bundle) return;
+      const { ir } = bundle;
+      const targetMeta = resolveDiagramMeta(ir, ref.diagram);
+      if (!targetMeta) {
+        notify(t('toast.refNotFound', { diagram: ref.diagram }), 'err');
+        return;
+      }
+      const fromGraph = ir.graphs.find((g) => g.id === fromGraphId);
+      const fromNode = fromGraph?.nodes.find((n) => n.id === fromNodeId);
+      const nextStep: DrilldownStep = {
+        fromKind: 'graph',
+        fromDiagramId: fromGraphId,
+        fromDiagramTitle: fromGraph?.title ?? fromGraphId,
+        fromNodeId,
+        fromNodeTitle: fromNode?.title ?? fromNodeId,
+        toKind: targetMeta.kind,
+        toDiagramId: targetMeta.id,
+        toDiagramTitle: targetMeta.title,
+      };
+
+      // 解析宿主 Tab：优先显式传入，其次匹配当前正渲染 fromGraphId 的 Tab，不新开 Tab
+      let resolvedHostTabId = hostTabId;
+      if (!resolvedHostTabId) {
+        const leaves = collectAllLeaves(splitTree);
+        const allTabs = leaves.flatMap((l) => l.tabs);
+        const matched =
+          allTabs.find((tb) => {
+            const stack = tabDrilldowns[tb.id];
+            if (stack && stack.length > 0) {
+              const top = stack[stack.length - 1];
+              return top.toKind === 'graph' && top.toDiagramId === fromGraphId;
+            }
+            return tb.id === `graph:${fromGraphId}`;
+          }) ?? allTabs.find((tb) => tb.id === `graph:${fromGraphId}`);
+        resolvedHostTabId = matched?.id ?? `graph:${fromGraphId}`;
+      }
+
+      setTabDrilldowns((prev) => {
+        const cur = prev[resolvedHostTabId] ?? [];
+        // 若循环回到栈中祖先层级，截断至该层（回到顶层则清除栈）
+        const loopIdx = cur.findIndex((s) => s.fromDiagramId === targetMeta.id);
+        if (loopIdx === 0) {
+          const next = { ...prev };
+          delete next[resolvedHostTabId];
+          return next;
+        }
+        if (loopIdx > 0) {
+          return { ...prev, [resolvedHostTabId]: cur.slice(0, loopIdx) };
+        }
+        if (cur.length > 0 && cur[cur.length - 1].toDiagramId === fromGraphId) {
+          return { ...prev, [resolvedHostTabId]: [...cur, nextStep] };
+        }
+        return { ...prev, [resolvedHostTabId]: [nextStep] };
+      });
+
+      if (ref.element) {
+        if (targetMeta.kind === 'graph' || targetMeta.kind === 'er') {
+          setSelectedTarget({ kind: 'node', diagram: targetMeta.id, id: ref.element });
+          setFocusRequest((prev) => ({
+            diagram: targetMeta.id,
+            kind: 'node',
+            id: ref.element!,
+            seq: (prev?.seq ?? 0) + 1,
+          }));
+        } else if (targetMeta.kind === 'table') {
+          setSelectedTarget({ kind: 'table_row', table: targetMeta.id, rowId: ref.element });
+        } else if (targetMeta.kind === 'doc') {
+          setSelectedTarget({ kind: 'doc_block', doc: targetMeta.id, blockId: ref.element });
+        } else {
+          setSelectedTarget({ kind: 'node', diagram: targetMeta.id, id: ref.element });
+        }
+      } else {
+        setSelectedTarget(null);
+      }
+    },
+    [bundle, splitTree, tabDrilldowns, notify, t]
+  );
+
+  const handleDrilldownBackTo = useCallback(
+    (trail: DrilldownStep[], stepIdx: number, inTabHostId?: string) => {
+      const targetStep = trail[stepIdx];
+      if (!targetStep) return;
+
+      if (inTabHostId) {
+        // 同 Tab 原位返回上级，不切换也不新开 Tab
+        setTabDrilldowns((prev) => {
+          const nextStack = trail.slice(0, stepIdx);
+          if (nextStack.length === 0) {
+            const next = { ...prev };
+            delete next[inTabHostId];
+            return next;
+          }
+          return { ...prev, [inTabHostId]: nextStack };
+        });
+      } else {
+        // 独立打开的子图 Tab：跳回父图并聚焦来源节点
+        const tab = makeTab(targetStep.fromKind, targetStep.fromDiagramId);
+        setSplitTree((prev) => {
+          const leaves = collectAllLeaves(prev);
+          const curTabId = `${trail[trail.length - 1].toKind}:${trail[trail.length - 1].toDiagramId}`;
+          const preferredPane =
+            leaves.find((l) => l.tabs.some((tb) => tb.id === tab.id)) ??
+            leaves.find((l) => l.tabs.some((tb) => tb.id === curTabId)) ??
+            (activePaneId ? findPaneById(prev, activePaneId) : null);
+          const res = openTabInTree(prev, preferredPane?.id ?? activePaneId, tab);
+          setActivePaneId(res.activePaneId);
+          return res.tree;
+        });
+      }
+
+      setSelectedTarget({
+        kind: 'node',
+        diagram: targetStep.fromDiagramId,
+        id: targetStep.fromNodeId,
+      });
+      setFocusRequest((prev) => ({
+        diagram: targetStep.fromDiagramId,
+        kind: 'node',
+        id: targetStep.fromNodeId,
+        seq: (prev?.seq ?? 0) + 1,
+      }));
+    },
+    [activePaneId]
+  );
 
   const handleJumpRef = useCallback(
     (ref: RefTarget) => {
@@ -870,6 +1053,7 @@ export function App() {
       setSelectedTarget(null);
       setTableRefFilters({});
       setInspectorOpen(false);
+      setCommentsOpen(false);
       setShowWorkspaceHub(false);
       setOpenDialog(false);
       setRecent(wsList.recent);
@@ -1326,10 +1510,10 @@ export function App() {
     }
   };
 
-  const handleOpenSource = async (relPath: string) => {
+  const handleOpenSource = async (relPath: string, highlightLine?: number) => {
     try {
       const res = await archApi.readSourceFile(relPath);
-      setSourceDialog({ open: true, file: res.path, content: res.content });
+      setSourceDialog({ open: true, file: res.path, content: res.content, highlightLine });
     } catch (e) {
       notify(e instanceof Error ? e.message : String(e), 'err');
     }
@@ -1406,11 +1590,17 @@ export function App() {
     const leaves = collectAllLeaves(splitTree);
     const ids = new Set<string>();
     for (const l of leaves) {
-      for (const t of l.tabs) ids.add(t.id);
+      for (const tb of l.tabs) ids.add(tb.id);
     }
     const activeLeaf = (activePaneId ? findPaneById(splitTree, activePaneId) : null) ?? leaves[0] ?? null;
-    return { openTabIds: ids, activeTabId: activeLeaf?.activeTabId ?? null };
-  }, [splitTree, activePaneId]);
+    const rawActiveId = activeLeaf?.activeTabId ?? null;
+    const stack = rawActiveId ? tabDrilldowns[rawActiveId] : undefined;
+    const effectiveActiveId =
+      stack && stack.length > 0
+        ? `${stack[stack.length - 1].toKind}:${stack[stack.length - 1].toDiagramId}`
+        : rawActiveId;
+    return { openTabIds: ids, activeTabId: effectiveActiveId };
+  }, [splitTree, activePaneId, tabDrilldowns]);
 
   const selectedGraphNode = useMemo(() => {
     if (!bundle || selectedTarget?.kind !== 'node') return null;
@@ -1424,43 +1614,105 @@ export function App() {
     (tab: WorkbenchTab) => {
       if (!bundle) return null;
       const { ir, state, comments } = bundle;
-      if (tab.kind === 'graph') {
-        const g = ir.graphs.find((x) => x.id === tab.targetId);
+
+      // 同 Tab 原位下钻栈：非空时在当前 Tab 内原位展示栈顶子图，不新增 Tab
+      const inTabTrail = tabDrilldowns[tab.id] ?? [];
+      const isInTabDrilldown = inTabTrail.length > 0;
+      const topStep = isInTabDrilldown ? inTabTrail[inTabTrail.length - 1] : null;
+      const effectiveKind: WorkbenchItemKind = topStep ? topStep.toKind : tab.kind;
+      const effectiveTargetId: string = topStep ? topStep.toDiagramId : tab.targetId;
+
+      const activeTrail: DrilldownStep[] = isInTabDrilldown
+        ? inTabTrail
+        : deriveStaticBreadcrumbTrail(ir, tab.kind, tab.targetId, drilldownParentMap);
+
+      const wrapWithBreadcrumb = (content: React.ReactNode) => {
+        if (!content || activeTrail.length === 0) return content;
+        const lastStep = activeTrail[activeTrail.length - 1];
+        const backHostId = isInTabDrilldown ? tab.id : undefined;
+        return (
+          <div className="flex h-full min-h-0 flex-col">
+            <nav
+              aria-label={t('drilldown.trailAria')}
+              className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-blue-200/80 bg-blue-50/70 px-3 py-1.5 text-[12px] text-slate-700"
+            >
+              <button
+                type="button"
+                onClick={() => handleDrilldownBackTo(activeTrail, activeTrail.length - 1, backHostId)}
+                aria-label={t('drilldown.backToParentAria', { title: lastStep.fromDiagramTitle })}
+                className="inline-flex shrink-0 items-center gap-1 rounded-md border border-blue-200 bg-white px-2 py-0.5 text-[11.5px] font-semibold text-blue-700 shadow-2xs transition-colors duration-150 hover:bg-blue-600 hover:text-white cursor-pointer"
+              >
+                <ArrowLeft size={12} weight="bold" aria-hidden="true" />
+                {t('drilldown.back')}
+              </button>
+              <ol className="flex min-w-0 items-center gap-1 whitespace-nowrap">
+                {activeTrail.map((step, idx) => (
+                  <React.Fragment key={`${step.fromDiagramId}-${step.fromNodeId}-${idx}`}>
+                    <li>
+                      <button
+                        type="button"
+                        onClick={() => handleDrilldownBackTo(activeTrail, idx, backHostId)}
+                        className="rounded px-1.5 py-0.5 font-medium text-blue-800 transition-colors duration-150 hover:bg-blue-100 cursor-pointer"
+                      >
+                        {step.fromDiagramTitle}
+                      </button>
+                    </li>
+                    <CaretRight size={11} className="shrink-0 text-slate-400" aria-hidden="true" />
+                    <li className="text-[11.5px] text-slate-500">{step.fromNodeTitle}</li>
+                    <CaretRight size={11} className="shrink-0 text-slate-400" aria-hidden="true" />
+                  </React.Fragment>
+                ))}
+                <li className="font-semibold text-slate-900">{lastStep.toDiagramTitle}</li>
+              </ol>
+            </nav>
+            <div className="relative min-h-0 flex-1">{content}</div>
+          </div>
+        );
+      };
+
+      let body: React.ReactNode = null;
+      if (effectiveKind === 'graph') {
+        const g = ir.graphs.find((x) => x.id === effectiveTargetId);
         if (!g) {
-          return (
+          body = (
             <div className="p-6 text-[13px] text-slate-500">
-              {t('dialog.graphNotFound', { id: tab.targetId })}
+              {t('dialog.graphNotFound', { id: effectiveTargetId })}
             </div>
           );
+        } else {
+          body = (
+            <GraphCanvas
+              key={`graph:${g.id}`}
+              graph={g}
+              ir={ir}
+              decisions={state.decisions}
+              presets={ir.presets}
+              activePreset={state.activePreset}
+              metrics={activeMetrics}
+              renderMode={state.renderMode}
+              comments={comments.comments}
+              showResolved={showResolved}
+              selectedTarget={selectedTarget}
+              focusRequest={focusRequest}
+              onSelectTarget={handleSelectTarget}
+              onInspectTarget={handleInspectTarget}
+              onJumpRef={handleJumpRef}
+              onDrilldown={(fromG, fromN, ref) => handleDrilldown(fromG, fromN, ref, tab.id)}
+              onOpenTableFilter={handleOpenTableFilter}
+              onChangeDecision={handleChangeDecision}
+              onApplyPreset={handleApplyPreset}
+              onToggleRenderMode={handleToggleRenderMode}
+              onToggleShowResolved={() => setShowResolved((v) => !v)}
+              onCopyText={handleCopyWithToast}
+            />
+          );
         }
-        return (
-          <GraphCanvas
-            graph={g}
-            ir={ir}
-            decisions={state.decisions}
-            presets={ir.presets}
-            activePreset={state.activePreset}
-            metrics={activeMetrics}
-            renderMode={state.renderMode}
-            comments={comments.comments}
-            showResolved={showResolved}
-            selectedTarget={selectedTarget}
-            focusRequest={focusRequest}
-            onSelectTarget={handleSelectTarget}
-            onInspectTarget={handleInspectTarget}
-            onJumpRef={handleJumpRef}
-            onOpenTableFilter={handleOpenTableFilter}
-            onChangeDecision={handleChangeDecision}
-            onApplyPreset={handleApplyPreset}
-            onToggleRenderMode={handleToggleRenderMode}
-          />
-        );
-      }
-      if (tab.kind === 'timeline') {
-        const t = ir.timelines.find((x) => x.id === tab.targetId);
-        return t ? (
+      } else if (effectiveKind === 'timeline') {
+        const tl = ir.timelines.find((x) => x.id === effectiveTargetId);
+        body = tl ? (
           <TimelineView
-            timeline={t}
+            key={`timeline:${tl.id}`}
+            timeline={tl}
             ir={ir}
             decisions={state.decisions}
             renderMode={state.renderMode}
@@ -1473,11 +1725,11 @@ export function App() {
             onToggleRenderMode={handleToggleRenderMode}
           />
         ) : null;
-      }
-      if (tab.kind === 'er') {
-        const e = ir.ers.find((x) => x.id === tab.targetId);
-        return e ? (
+      } else if (effectiveKind === 'er') {
+        const e = ir.ers.find((x) => x.id === effectiveTargetId);
+        body = e ? (
           <ErCanvas
+            key={`er:${e.id}`}
             er={e}
             ir={ir}
             decisions={state.decisions}
@@ -1491,11 +1743,11 @@ export function App() {
             onToggleRenderMode={handleToggleRenderMode}
           />
         ) : null;
-      }
-      if (tab.kind === 'sequence') {
-        const s = ir.sequences.find((x) => x.id === tab.targetId);
-        return s ? (
+      } else if (effectiveKind === 'sequence') {
+        const s = ir.sequences.find((x) => x.id === effectiveTargetId);
+        body = s ? (
           <SequenceView
+            key={`seq:${s.id}`}
             sequence={s}
             ir={ir}
             decisions={state.decisions}
@@ -1509,11 +1761,11 @@ export function App() {
             onToggleRenderMode={handleToggleRenderMode}
           />
         ) : null;
-      }
-      if (tab.kind === 'table') {
-        const tb = ir.tables.find((x) => x.id === tab.targetId);
-        return tb ? (
+      } else if (effectiveKind === 'table') {
+        const tb = ir.tables.find((x) => x.id === effectiveTargetId);
+        body = tb ? (
           <TableView
+            key={`table:${tb.id}`}
             table={tb}
             ir={ir}
             decisions={state.decisions}
@@ -1530,13 +1782,14 @@ export function App() {
             onChangeDecision={handleChangeDecision}
             onToggleRenderMode={handleToggleRenderMode}
             onCreateIssue={handleCreateIssue}
+            onCopyText={handleCopyWithToast}
           />
         ) : null;
-      }
-      if (tab.kind === 'doc') {
-        const d = ir.docs.find((x) => x.id === tab.targetId);
-        return d ? (
+      } else if (effectiveKind === 'doc') {
+        const d = ir.docs.find((x) => x.id === effectiveTargetId);
+        body = d ? (
           <DocView
+            key={`doc:${d.id}`}
             doc={d}
             ir={ir}
             decisions={state.decisions}
@@ -1550,13 +1803,14 @@ export function App() {
             onChangeDecision={handleChangeDecision}
             onApplyPreset={handleApplyPreset}
             onToggleRenderMode={handleToggleRenderMode}
+            onCopyText={handleCopyWithToast}
           />
         ) : null;
-      }
-      if (tab.kind === 'board') {
-        const bd = (ir.boards ?? []).find((x) => x.id === tab.targetId);
-        return bd ? (
+      } else if (effectiveKind === 'board') {
+        const bd = (ir.boards ?? []).find((x) => x.id === effectiveTargetId);
+        body = bd ? (
           <BoardView
+            key={`board:${bd.id}`}
             board={bd}
             ir={ir}
             decisions={state.decisions}
@@ -1568,7 +1822,7 @@ export function App() {
           />
         ) : null;
       }
-      return null;
+      return wrapWithBreadcrumb(body);
     },
     [
       bundle,
@@ -1578,6 +1832,10 @@ export function App() {
       focusRequest,
       selectedGraphNode,
       tableRefFilters,
+      tabDrilldowns,
+      drilldownParentMap,
+      handleDrilldown,
+      handleDrilldownBackTo,
       handleSelectTarget,
       handleInspectTarget,
       handleJumpRef,
@@ -1589,6 +1847,7 @@ export function App() {
       handleUpdateIssue,
       handleDeleteIssue,
       handleToggleRenderMode,
+      handleCopyWithToast,
       t,
     ]
   );
@@ -1836,6 +2095,7 @@ export function App() {
                         <Menu.Item
                           onClick={() => {
                             setInspectorOpen(false);
+                            setCommentsOpen(false);
                             setShowWorkspaceHub(true);
                           }}
                           className="flex items-center gap-2 rounded-lg px-2.5 py-2 text-[13px] font-medium text-slate-700 data-[highlighted]:bg-slate-100 cursor-pointer"
@@ -1881,12 +2141,28 @@ export function App() {
                     </IconTooltip>
                   )}
 
-                {bundle.ir.diagnostics.length > 0 && (
-                  <span className="hidden items-center gap-1 rounded-lg border border-amber-200 bg-amber-50 px-2 py-1 text-[12px] font-medium text-amber-800 tabular-nums sm:inline-flex">
-                    <WarningCircle size={14} weight="fill" aria-hidden="true" />
-                    {t('header.diagnosticsCount', { count: bundle.ir.diagnostics.length })}
-                  </span>
-                )}
+                {bundle.ir.diagnostics.length > 0 && (() => {
+                  const hasErrors = bundle.ir.diagnostics.some((d) => d.severity === 'error');
+                  return (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDiagnosticFilter('all');
+                        setDiagnosticsOpen(true);
+                      }}
+                      aria-label={t('header.diagnosticsAria', { count: bundle.ir.diagnostics.length })}
+                      className={[
+                        'inline-flex h-8 items-center gap-1 rounded-lg border px-2 text-[12px] font-medium tabular-nums transition-colors duration-150 cursor-pointer',
+                        hasErrors
+                          ? 'border-rose-200 bg-rose-50 text-rose-800 hover:border-rose-300 hover:bg-rose-100'
+                          : 'border-amber-200 bg-amber-50 text-amber-800 hover:border-amber-300 hover:bg-amber-100',
+                      ].join(' ')}
+                    >
+                      <WarningCircle size={14} weight="fill" aria-hidden="true" />
+                      {t('header.diagnosticsCount', { count: bundle.ir.diagnostics.length })}
+                    </button>
+                  );
+                })()}
 
                 {/* Saved & Preset Layouts Menu */}
                 <Menu.Root>
@@ -2033,24 +2309,25 @@ export function App() {
                 <button
                   type="button"
                   onClick={() => {
-                    if (inspectorOpen && drawerMode === 'comments') {
-                      setInspectorOpen(false);
-                    } else {
-                      setDrawerMode('comments');
-                      setInspectorOpen(true);
-                    }
+                    setCommentsOpen((prev) => {
+                      const next = !prev;
+                      if (next && window.innerWidth < 1280) {
+                        setInspectorOpen(false);
+                      }
+                      return next;
+                    });
                   }}
-                  aria-pressed={inspectorOpen && drawerMode === 'comments'}
+                  aria-pressed={commentsOpen}
                   className={[
                     'relative inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-[13px] font-medium transition-colors duration-150 cursor-pointer',
-                    inspectorOpen && drawerMode === 'comments'
+                    commentsOpen
                       ? 'border-blue-200 bg-blue-50 text-blue-800'
                       : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50',
                   ].join(' ')}
                 >
                   <ChatCircleDots
                     size={15}
-                    weight={inspectorOpen && drawerMode === 'comments' ? 'fill' : 'regular'}
+                    weight={commentsOpen ? 'fill' : 'regular'}
                     aria-hidden="true"
                   />
                   <span className="hidden sm:inline">{t('header.allComments')}</span>
@@ -2519,6 +2796,8 @@ export function App() {
               activeTabId={activeTabId}
               openTabIds={openTabIds}
               onOpenItem={handleOpenWorkbenchItem}
+              onOpenItemSplitRight={handleOpenWorkbenchItemSplitRight}
+              onCopyText={handleCopyWithToast}
             />
 
             {/* Right Multi-Tab + Drag-to-Split Workbench */}
@@ -2533,12 +2812,26 @@ export function App() {
                   setSplitTree((prev) => (prev ? activateTabInTree(prev, paneId, tabId) : prev));
                 }}
                 onCloseTab={(paneId, tabId) => {
+                  setTabDrilldowns((prev) => {
+                    if (!(tabId in prev)) return prev;
+                    const next = { ...prev };
+                    delete next[tabId];
+                    return next;
+                  });
                   setSplitTree((prev) => {
                     if (!prev) return null;
                     const res = closeTabInTree(prev, paneId, tabId);
                     setActivePaneId(res.nextActivePaneId);
                     return res.tree;
                   });
+                }}
+                onCloseOtherTabs={(paneId, tabId) => {
+                  setSplitTree((prev) => (prev ? closeOtherTabsInPane(prev, paneId, tabId) : prev));
+                  setActivePaneId(paneId);
+                }}
+                onCloseRightTabs={(paneId, tabId) => {
+                  setSplitTree((prev) => (prev ? closeTabsToRightInPane(prev, paneId, tabId) : prev));
+                  setActivePaneId(paneId);
                 }}
                 onClosePane={(paneId) => {
                   setSplitTree((prev) => {
@@ -2548,6 +2841,7 @@ export function App() {
                     return res.tree;
                   });
                 }}
+                onCopyText={handleCopyWithToast}
                 onDropTab={(
                   sourcePaneId: string,
                   tabId: string,
@@ -2576,28 +2870,52 @@ export function App() {
               />
             </main>
 
-            {/* On-Demand Right Drawer (All Comments / Element Inspector) */}
+            {/* Independent Element Inspector Drawer */}
             <InspectorDrawer
               open={inspectorOpen}
-              mode={drawerMode}
-              onChangeMode={setDrawerMode}
               onCloseDrawer={() => setInspectorOpen(false)}
               ir={bundle.ir}
               decisions={bundle.state.decisions}
               comments={bundle.comments.comments}
               showResolved={showResolved}
+              onToggleShowResolved={() => setShowResolved((v) => !v)}
               selectedTarget={selectedTarget}
               submitting={busyAction}
               onCloseSelection={() => setSelectedTarget(null)}
               onLocateTarget={handleLocateCommentTarget}
-              onInspectTarget={handleInspectTarget}
               onAddComment={handleAddComment}
               onUpdateCommentBody={handleUpdateCommentBody}
               onToggleCommentStatus={handleToggleCommentStatus}
               onDeleteComment={handleDeleteComment}
               onJumpRef={handleJumpRef}
+              onDrilldown={handleDrilldown}
               onOpenTableFilter={handleOpenTableFilter}
               onChangeDecision={handleChangeDecision}
+              browserStorageMode={standalone && !standaloneSource?.writable}
+              onExportCommentsJson={
+                standalone &&
+                !standaloneSource?.writable &&
+                standaloneSource?.mode !== 'builtin'
+                  ? handleExportCommentsJson
+                  : undefined
+              }
+            />
+
+            {/* Independent All Comments Drawer */}
+            <CommentsDrawer
+              open={commentsOpen}
+              onClose={() => setCommentsOpen(false)}
+              ir={bundle.ir}
+              comments={bundle.comments.comments}
+              selectedTarget={selectedTarget}
+              onLocateTarget={handleLocateCommentTarget}
+              onInspectTarget={(target) => {
+                handleLocateCommentTarget(target);
+                handleInspectTarget(target);
+              }}
+              onUpdateCommentBody={handleUpdateCommentBody}
+              onToggleCommentStatus={handleToggleCommentStatus}
+              onDeleteComment={handleDeleteComment}
               browserStorageMode={standalone && !standaloneSource?.writable}
               onImportCommentsJson={
                 standalone &&
@@ -2851,6 +3169,152 @@ export function App() {
           </Dialog.Root>
         )}
 
+        {/* Compiler Diagnostics Detail Dialog */}
+        {bundle && (
+          <Dialog.Root open={diagnosticsOpen} onOpenChange={setDiagnosticsOpen}>
+            <Dialog.Portal>
+              <Dialog.Backdrop className="fixed inset-0 z-50 bg-slate-950/35 backdrop-blur-[1px]" />
+              <Dialog.Popup className="fixed top-1/2 left-1/2 z-50 flex max-h-[82vh] w-[92vw] max-w-3xl -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xl">
+                {(() => {
+                  const allDiags = bundle.ir.diagnostics;
+                  const errorCount = allDiags.filter((d) => d.severity === 'error').length;
+                  const warningCount = allDiags.length - errorCount;
+                  const filtered =
+                    diagnosticFilter === 'all'
+                      ? allDiags
+                      : allDiags.filter((d) => d.severity === diagnosticFilter);
+                  const handleCopyDiagnostics = async () => {
+                    const text = filtered
+                      .map((d) => `[${d.severity}] ${d.file}:${d.line}:${d.col}  ${d.message}`)
+                      .join('\n');
+                    try {
+                      await copyText(text);
+                      notify(t('diagnostics.copiedToast', { count: filtered.length }));
+                    } catch (e) {
+                      notify(e instanceof Error ? e.message : String(e), 'err');
+                    }
+                  };
+                  return (
+                    <>
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-4 py-3">
+                        <div className="flex items-center gap-2">
+                          <WarningCircle
+                            size={16}
+                            weight="fill"
+                            className={errorCount > 0 ? 'text-rose-600' : 'text-amber-600'}
+                            aria-hidden="true"
+                          />
+                          <Dialog.Title className="text-[14px] font-semibold text-slate-900">
+                            {t('diagnostics.title')}
+                          </Dialog.Title>
+                          <span className="text-[12px] text-slate-500 tabular-nums">
+                            {t('diagnostics.summary', { errors: errorCount, warnings: warningCount })}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={filtered.length === 0}
+                            onClick={handleCopyDiagnostics}
+                            className="inline-flex h-7 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-[12px] font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+                          >
+                            <Copy size={13} aria-hidden="true" />
+                            {t('diagnostics.copyAll')}
+                          </button>
+                          <Dialog.Close className="rounded p-1 text-slate-400 hover:bg-slate-100 cursor-pointer">
+                            <X size={15} aria-hidden="true" />
+                          </Dialog.Close>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 border-b border-slate-100 bg-slate-50/80 px-4 py-2">
+                        {(
+                          [
+                            ['all', t('diagnostics.filterAll', { count: allDiags.length })],
+                            ['error', t('diagnostics.filterError', { count: errorCount })],
+                            ['warning', t('diagnostics.filterWarning', { count: warningCount })],
+                          ] as const
+                        ).map(([key, label]) => (
+                          <button
+                            key={key}
+                            type="button"
+                            onClick={() => setDiagnosticFilter(key)}
+                            className={[
+                              'rounded-md px-2.5 py-1 text-[12px] font-medium tabular-nums transition-colors cursor-pointer',
+                              diagnosticFilter === key
+                                ? 'bg-slate-900 text-white'
+                                : 'text-slate-600 hover:bg-slate-200/70 hover:text-slate-900',
+                            ].join(' ')}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+
+                      <div className="flex-1 overflow-y-auto divide-y divide-slate-100 px-4 py-2">
+                        {filtered.length === 0 ? (
+                          <div className="py-10 text-center text-[13px] text-slate-500">
+                            {t('diagnostics.emptyFilter')}
+                          </div>
+                        ) : (
+                          filtered.map((d, idx) => {
+                            const isErr = d.severity === 'error';
+                            const canOpenFile = d.file && !d.file.startsWith('<');
+                            return (
+                              <div
+                                key={`${d.file}-${d.line}-${d.col}-${idx}`}
+                                className="flex items-start gap-2.5 py-2.5"
+                              >
+                                <span
+                                  className={[
+                                    'mt-0.5 shrink-0 rounded px-1.5 py-0.5 text-[10.5px] font-semibold leading-none',
+                                    isErr
+                                      ? 'bg-rose-100 text-rose-800'
+                                      : 'bg-amber-100 text-amber-800',
+                                  ].join(' ')}
+                                >
+                                  {isErr
+                                    ? t('diagnostics.severityError')
+                                    : t('diagnostics.severityWarning')}
+                                </span>
+                                <div className="min-w-0 flex-1">
+                                  <div className="text-[12.5px] leading-snug text-slate-900 break-words">
+                                    {d.message}
+                                  </div>
+                                  <div className="mt-1 flex items-center gap-2">
+                                    {canOpenFile ? (
+                                      <button
+                                        type="button"
+                                        aria-label={t('diagnostics.openSourceAria', {
+                                          file: d.file,
+                                          line: d.line,
+                                        })}
+                                        onClick={() => handleOpenSource(d.file, d.line)}
+                                        className="inline-flex items-center gap-1 rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] text-blue-700 transition-colors hover:bg-blue-50 hover:text-blue-800 cursor-pointer"
+                                      >
+                                        <FileCode size={12} aria-hidden="true" />
+                                        {d.file}:{d.line}:{d.col}
+                                      </button>
+                                    ) : (
+                                      <span className="font-mono text-[11px] text-slate-500">
+                                        {d.file}:{d.line}:{d.col}
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+                              </div>
+                            );
+                          })
+                        )}
+                      </div>
+                    </>
+                  );
+                })()}
+              </Dialog.Popup>
+            </Dialog.Portal>
+          </Dialog.Root>
+        )}
+
         {/* DSL Source Viewer Dialog */}
         <Dialog.Root
           open={sourceDialog.open}
@@ -2862,14 +3326,39 @@ export function App() {
               <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
                 <Dialog.Title className="font-mono text-[13px] font-semibold text-slate-800">
                   {sourceDialog.file}
+                  {sourceDialog.highlightLine ? `:${sourceDialog.highlightLine}` : ''}
                 </Dialog.Title>
                 <Dialog.Close className="rounded p-1 text-slate-400 hover:bg-slate-100 cursor-pointer">
                   <X size={15} aria-hidden="true" />
                 </Dialog.Close>
               </div>
-              <pre className="flex-1 overflow-auto bg-slate-950 p-4 font-mono text-[12px] leading-relaxed text-slate-100">
-                {sourceDialog.content}
-              </pre>
+              <div className="flex-1 overflow-auto bg-slate-950 py-3 font-mono text-[12px] leading-relaxed text-slate-100">
+                {sourceDialog.content.split('\n').map((lineText, idx) => {
+                  const lineNo = idx + 1;
+                  const isHl = sourceDialog.highlightLine === lineNo;
+                  return (
+                    <div
+                      key={lineNo}
+                      ref={
+                        isHl
+                          ? (el) => {
+                              el?.scrollIntoView({ block: 'center' });
+                            }
+                          : undefined
+                      }
+                      className={[
+                        'flex px-4',
+                        isHl ? 'bg-rose-500/25 text-white' : '',
+                      ].join(' ')}
+                    >
+                      <span className="mr-4 w-10 shrink-0 select-none text-right text-slate-500 tabular-nums">
+                        {lineNo}
+                      </span>
+                      <span className="whitespace-pre">{lineText || ' '}</span>
+                    </div>
+                  );
+                })}
+              </div>
             </Dialog.Popup>
           </Dialog.Portal>
         </Dialog.Root>

@@ -18,6 +18,7 @@ import { enforceConfirmedDecisions, evalCondition } from './eval';
 import { translate } from './i18n';
 import {
   SHOWCASE_ASSETS,
+  SHOWCASE_COMMENTS,
   SHOWCASE_FILES,
   SHOWCASE_WORKSPACE_NAME,
   SHOWCASE_WORKSPACE_PATH,
@@ -759,7 +760,7 @@ function stopPollingIfUnused(): void {
 async function openBuiltInShowcase(): Promise<WorkspaceBundle> {
   const ir = await compileFiles(SHOWCASE_WORKSPACE_NAME, SHOWCASE_FILES);
   const state = normalizeStateForIr(ir, null);
-  const comments = normalizeComments(null);
+  const comments = normalizeComments(SHOWCASE_COMMENTS);
   const issues = normalizeIssues(null);
   const metrics = computeAllViewMetrics(ir, state.decisions);
   const assets = buildBuiltinAssetUrls(ir);

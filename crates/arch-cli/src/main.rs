@@ -28,7 +28,7 @@ use std::path::PathBuf;
 const ROOT_AFTER_HELP: &str = "\
 ARCHDSL QUICK HELP (FOR AGENTS WITHOUT SOURCE CONTEXT):
   arch dsl --list              List all built-in ArchDSL reference topics
-  arch dsl <topic>             Inspect one topic (e.g. choice, graph, layout, er, timeline, workflow)
+  arch dsl <topic>             Inspect one topic (e.g. code, choice, graph, layout, er, timeline, workflow)
   arch dsl                     Print the complete ArchDSL syntax & best-practice manual
   arch dsl --json [topic]      Output structured JSON reference for programmatic consumption
   arch skill install           Install the built-in Agent SKILL.md into .agents/skills/arch/
@@ -103,7 +103,7 @@ enum Commands {
     /// Query built-in ArchDSL syntax manual, modeling rules, and Agent workflow (no source context required)
     #[command(
         aliases = ["syntax", "guide"],
-        after_long_help = "EXAMPLES:\n  arch dsl --list\n  arch dsl choice\n  arch dsl graph\n  arch dsl workflow\n  arch dsl --json layout"
+        after_long_help = "EXAMPLES:\n  arch dsl --list\n  arch dsl code\n  arch dsl choice\n  arch dsl graph\n  arch dsl workflow\n  arch dsl --json layout"
     )]
     Dsl {
         /// Topic id, alias, or keyword (omit to print full reference; use --list to browse topics)

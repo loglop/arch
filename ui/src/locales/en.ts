@@ -39,6 +39,18 @@ export const en = {
   'header.removeRecentAria': 'Remove {title} from recent list',
   'header.exitToHub': 'Back to workspace hub',
   'header.diagnosticsCount': '{count} diagnostics',
+  'header.diagnosticsAria': 'Inspect {count} compiler diagnostics',
+  'diagnostics.title': 'Compiler Diagnostics',
+  'diagnostics.summary': '{errors} errors · {warnings} warnings',
+  'diagnostics.filterAll': 'All ({count})',
+  'diagnostics.filterError': 'Errors ({count})',
+  'diagnostics.filterWarning': 'Warnings ({count})',
+  'diagnostics.severityError': 'Error',
+  'diagnostics.severityWarning': 'Warning',
+  'diagnostics.copyAll': 'Copy all',
+  'diagnostics.copiedToast': 'Copied {count} diagnostics',
+  'diagnostics.openSourceAria': 'Open source {file} at line {line}',
+  'diagnostics.emptyFilter': 'No diagnostics match the current filter',
   'header.layouts': 'Layouts',
   'header.saveCurrentLayout': 'Save current layout…',
   'header.overwriteLayout': 'Overwrite "{name}"',
@@ -160,6 +172,7 @@ export const en = {
   'toast.exportZipWithSvg': 'Exported {filename}: {docCount} Markdown + {svgCount} SVG{fallback}',
   'toast.exportZipFallbackSuffix': ' ({count} text fallback)',
   'toast.exportZipNoSvg': 'Exported {filename}: {docCount} Markdown + offline HTML shell',
+  'toast.copiedId': 'Copied: {text}',
 
   // StudioSidebar
   'sidebar.title': 'View Outline',
@@ -169,6 +182,9 @@ export const en = {
   'sidebar.groupModels': 'Timelines & Models',
   'sidebar.groupTablesDocs': 'Linked Tables & Docs',
   'sidebar.openedAria': 'Opened',
+  'sidebar.subgraphOf': 'From {node}',
+  'sidebar.expandSubgraphsAria': 'Expand {count} subgraphs under "{title}"',
+  'sidebar.collapseSubgraphsAria': 'Collapse subgraphs under "{title}"',
 
   // SplitWorkbench
   'workbench.emptyTitle': 'No open tabs',
@@ -198,9 +214,14 @@ export const en = {
   'controls.graphDecisionsHeader': 'Diagram branch decisions (also switchable inside groups)',
   'controls.viewDecisionsLabel': 'View decisions',
   'controls.commentDecisionAria': 'Inspect or comment on decision {title}',
+  'controls.resolvedCommentsToggle': 'Resolved',
+  'controls.resolvedCommentsAria': 'Toggle resolved comments visibility',
+  'controls.resolvedCommentsShowTooltip': 'Show resolved comments on canvas (green badge) & node details',
+  'controls.resolvedCommentsHideTooltip': 'Hide resolved comments ({count} in this diagram)',
 
   // GraphCanvas
   'graph.openCommentsAria': '{count} open comments',
+  'graph.resolvedCommentsAria': '{count} resolved comments',
   'graph.deprecated': 'Deprecated',
   'graph.confirmedAria': 'Confirmed: {title}',
   'graph.confirmedShort': 'Confirmed',
@@ -219,6 +240,26 @@ export const en = {
   'graph.allEdges': 'All edges',
   'graph.focusedNode': 'Focused: {title} ({count} neighbors)',
   'graph.clearFocusAria': 'Clear focus',
+  'graph.drilldownShort': 'Subgraph',
+  'graph.drilldownAria': 'Drill down into subgraph: {title}',
+  'graph.drilldownTooltipTitle': 'Subgraph detail: {title}',
+  'graph.drilldownTooltipHint': 'Click footer to enter subgraph in place; double-click node for details & comments',
+  'graph.drilldownCountNodes': '{count} nodes',
+  'graph.drilldownCountItems': '{count} items',
+  'graph.linksTag': 'Links',
+  'graph.linksTagAria': 'View {count} linked diagrams and tables',
+  'graph.linksPopoverForward': 'Cross-diagram links',
+  'graph.linksPopoverBacklinks': 'Linked detail tables',
+  'graph.openDrilldownMenu': 'Open subgraph: {title}',
+
+  // Drilldown breadcrumb
+  'drilldown.trailAria': 'Subgraph breadcrumb trail',
+  'drilldown.back': 'Back',
+  'drilldown.backToParentAria': 'Back to parent: {title}',
+
+  // Inspector drilldown
+  'inspector.sectionDrilldown': 'Subgraph Detail',
+  'inspector.openDrilldown': 'Open Subgraph',
 
   // ErCanvas
   'er.collapseKeyCols': 'Show key columns',
@@ -341,6 +382,10 @@ export const en = {
   'inspector.viewAllBacklinks': 'View all {count} items →',
   'inspector.sectionTimelineRisk': 'Tentative Schedule / Risk',
   'inspector.relatedComments': 'Comments ({count})',
+  'inspector.relatedCommentsBreakdown': '{open} open · {resolved} resolved',
+  'inspector.showHiddenResolved': 'Show {count} resolved',
+  'inspector.hideResolved': 'Hide resolved',
+  'inspector.resolvedBadge': 'Resolved',
   'inspector.noTargetComments': 'No comments yet. Add your feedback below.',
   'inspector.commentPlaceholder': 'Write review feedback or requested changes (.arch/comments.json)',
   'inspector.commentPlaceholderBrowser':
@@ -360,6 +405,9 @@ export const en = {
   'inspector.deleteCommentAria': 'Delete comment',
   'inspector.locateTargetAria': 'Locate {title}',
   'inspector.inspectTargetAria': 'Inspect {title}',
+  'inspector.copyIdAria': 'Copy ID {id}',
+  'inspector.copyIdTooltip': 'Copy {id}',
+  'inspector.copiedIdTooltip': 'Copied {id}',
 
   // ServerFolderBrowserDialog
   'browser.platformLinux': 'Linux Server',
@@ -404,6 +452,36 @@ export const en = {
   'ref.kindDoc': 'Doc',
   'ref.kindOther': 'Link',
   'ref.jumpTo': 'Jump to "{title}"',
+  'ref.codeRefAria': 'Preview and jump to {title}',
+  'ref.clickToJump': 'Click to jump',
+
+  // Code anchors
+  'code.openInGit': 'Open in repository',
+  'code.openInGitAria': 'Open code anchor {label}',
+  'code.copyAnchor': 'Copy code reference',
+  'code.copied': 'Copied',
+  'code.plainHint': 'Plain text anchor (no repository linked)',
+  'code.repoLabel': 'Repo',
+  'code.refLabel': 'Ref',
+
+  // ContextMenu
+  'contextMenu.copyViewId': 'Copy view ID',
+  'contextMenu.copyDocId': 'Copy document ID',
+  'contextMenu.copyBlockId': 'Copy block ID',
+  'contextMenu.copyNodeId': 'Copy node ID',
+  'contextMenu.copyGroupId': 'Copy group ID',
+  'contextMenu.copyEdgeId': 'Copy edge ID',
+  'contextMenu.copyRowId': 'Copy row ID',
+  'contextMenu.copyTableId': 'Copy table ID',
+  'contextMenu.inspectAndComment': 'Inspect & comment',
+  'contextMenu.openInCurrentPane': 'Open in current pane',
+  'contextMenu.openInRightSplit': 'Open in right split',
+  'contextMenu.splitRight': 'Split right',
+  'contextMenu.splitDown': 'Split down',
+  'contextMenu.closeTab': 'Close',
+  'contextMenu.closeOtherTabs': 'Close others',
+  'contextMenu.closeRightTabs': 'Close to the right',
+  'contextMenu.closeAllTabs': 'Close all in pane',
 } as const;
 
 export type MessageKey = keyof typeof en;

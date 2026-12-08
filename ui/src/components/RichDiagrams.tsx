@@ -3,10 +3,12 @@ import { Dialog } from '@base-ui/react/dialog';
 import { Select } from '@base-ui/react/select';
 import { Tooltip } from '@base-ui/react/tooltip';
 import {
+  ArrowSquareOut,
   CaretDown,
   ChatCircleDots,
   Check,
   CircleNotch,
+  Copy,
   Crosshair,
   Funnel,
   Info,
@@ -36,10 +38,16 @@ import type {
   WorkspaceIr,
 } from '../types/arch';
 import { badgeStyle, collectExprDecisions, evalCondition } from '../lib/eval';
+import { formatElementCopyId, formatViewCopyId } from '../lib/copyId';
 import { useI18n } from '../lib/i18n';
+import { resolveRefDisplay } from '../lib/refDisplay';
+import { ArchContextMenu, type ArchContextMenuEntry } from './ArchContextMenu';
 import { ContextualBranchBar } from './CanvasDecisionControls';
 import { DocChartBlock } from './DocChartBlock';
 import { MediaRefPreview, hasInlineMedia, splitTextWithMedia } from './InlineMedia';
+import { InlineRefText } from './InlineRefText';
+import { CodeAnchorInlineChip } from './CodeAnchorChip';
+import { normalizeCodeAnchors } from '../lib/codeAnchors';
 import { RefLinkChip } from './RefLinkChip';
 
 function parseMinutes(hhmm: string): number {
@@ -1125,6 +1133,7 @@ export function TableView({
   onChangeDecision,
   onToggleRenderMode,
   onCreateIssue,
+  onCopyText,
 }: {
   table: TableIr;
   ir: WorkspaceIr;
@@ -1151,8 +1160,9 @@ export function TableView({
     reproSteps: string | null;
     target: RefTarget | null;
   }) => Promise<void>;
+  onCopyText?: (text: string) => void;
 }) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const [query, setQuery] = React.useState('');
   const [category, setCategory] = React.useState<string>('__ALL__');
   const [badgeFilter, setBadgeFilter] = React.useState<string>('__ALL__');
@@ -1659,25 +1669,72 @@ export function TableView({
                   selectedTarget.table === table.id &&
                   selectedTarget.rowId === row.id;
                 const cCount = rowComments.get(row.id) ?? 0;
+                const rowCopyId = formatElementCopyId('table', table.id, row.id);
+                const tableCopyId = formatViewCopyId('table', table.id);
+                const rowMenuItems: ArchContextMenuEntry[] = [
+                  { kind: 'label', id: 'lbl', text: rowCopyId },
+                  ...(onCopyText
+                    ? [
+                        {
+                          kind: 'item' as const,
+                          id: 'copy-row-id',
+                          label: t('contextMenu.copyRowId'),
+                          icon: <Copy size={13} aria-hidden="true" />,
+                          onSelect: () => onCopyText(rowCopyId),
+                        },
+                        {
+                          kind: 'item' as const,
+                          id: 'copy-table-id',
+                          label: t('contextMenu.copyTableId'),
+                          icon: <Copy size={13} aria-hidden="true" />,
+                          onSelect: () => onCopyText(tableCopyId),
+                        },
+                        { kind: 'separator' as const, id: 'sep-copy' },
+                      ]
+                    : []),
+                  {
+                    kind: 'item',
+                    id: 'inspect',
+                    label: t('contextMenu.inspectAndComment'),
+                    icon: <Info size={13} aria-hidden="true" />,
+                    onSelect: () =>
+                      onInspectTarget({ kind: 'table_row', table: table.id, rowId: row.id }),
+                  },
+                  ...(row.refs.length > 0
+                    ? [
+                        { kind: 'separator' as const, id: 'sep-refs' },
+                        ...row.refs.slice(0, 4).map((rf, rIdx) => {
+                          const disp = resolveRefDisplay(rf, ir, row.refs, locale);
+                          return {
+                            kind: 'item' as const,
+                            id: `jump-${rIdx}`,
+                            label: t('ref.jumpTo', { title: disp.inspectorLabel }),
+                            icon: <ArrowSquareOut size={13} aria-hidden="true" />,
+                            onSelect: () => onJumpRef(rf),
+                          };
+                        }),
+                      ]
+                    : []),
+                ];
 
                 return (
-                  <tr
-                    key={row.id}
-                    data-row-id={row.id}
-                    onClick={() =>
-                      onSelectTarget({ kind: 'table_row', table: table.id, rowId: row.id })
-                    }
-                    onDoubleClick={() =>
-                      onInspectTarget({ kind: 'table_row', table: table.id, rowId: row.id })
-                    }
-                    className={[
-                      'transition-colors cursor-pointer',
-                      active ? 'hover:bg-slate-50' : 'opacity-35 bg-slate-50/50',
-                      rowSelected || linkedToSelected
-                        ? 'bg-blue-50/80 ring-1 ring-inset ring-blue-300'
-                        : '',
-                    ].join(' ')}
-                  >
+                  <ArchContextMenu key={row.id} items={rowMenuItems}>
+                    <tr
+                      data-row-id={row.id}
+                      onClick={() =>
+                        onSelectTarget({ kind: 'table_row', table: table.id, rowId: row.id })
+                      }
+                      onDoubleClick={() =>
+                        onInspectTarget({ kind: 'table_row', table: table.id, rowId: row.id })
+                      }
+                      className={[
+                        'transition-colors cursor-pointer',
+                        active ? 'hover:bg-slate-50' : 'opacity-35 bg-slate-50/50',
+                        rowSelected || linkedToSelected
+                          ? 'bg-blue-50/80 ring-1 ring-inset ring-blue-300'
+                          : '',
+                      ].join(' ')}
+                    >
                     {row.cells.map((cell, ci) => {
                       const badgeMatch = cell.match(/^\[([^\]]+)\]$/);
                       if (badgeMatch) {
@@ -1693,6 +1750,8 @@ export function TableView({
                           </td>
                         );
                       }
+                      const rowPreferredDiagrams = new Set(row.refs.map((r) => r.diagram));
+                      const rowCurrentTarget = { diagram: table.id, element: row.id };
                       if (hasInlineMedia(cell)) {
                         const segs = splitTextWithMedia(cell);
                         return (
@@ -1702,7 +1761,16 @@ export function TableView({
                                 seg.kind === 'media' ? (
                                   <MediaRefPreview key={si} media={seg.media} compact />
                                 ) : (
-                                  <span key={si}>{seg.text}</span>
+                                  <span key={si}>
+                                    <InlineRefText
+                                      text={seg.text}
+                                      ir={ir}
+                                      decisions={decisions}
+                                      onJumpRef={onJumpRef}
+                                      preferredDiagrams={rowPreferredDiagrams}
+                                      currentTarget={rowCurrentTarget}
+                                    />
+                                  </span>
                                 )
                               )}
                             </div>
@@ -1711,12 +1779,22 @@ export function TableView({
                       }
                       return (
                         <td key={ci} className="px-3 py-2 text-slate-700 leading-relaxed">
-                          {cell}
+                          <InlineRefText
+                            text={cell}
+                            ir={ir}
+                            decisions={decisions}
+                            onJumpRef={onJumpRef}
+                            preferredDiagrams={rowPreferredDiagrams}
+                            currentTarget={rowCurrentTarget}
+                          />
                         </td>
                       );
                     })}
                     <td className="px-2 py-2 text-right whitespace-nowrap">
                       <div className="inline-flex items-center gap-0.5">
+                        {normalizeCodeAnchors(row.codeRefs, row.code, ir.meta).map((anchor, ci) => (
+                          <CodeAnchorInlineChip key={`${anchor.raw}-${ci}`} anchor={anchor} />
+                        ))}
                         {row.refs.map((rf, ri) => (
                           <RefLinkChip
                             key={`${rf.diagram}-${rf.element ?? ri}`}
@@ -1777,6 +1855,7 @@ export function TableView({
                       </div>
                     </td>
                   </tr>
+                  </ArchContextMenu>
                 );
               })
             )}
@@ -1964,6 +2043,7 @@ export function DocView({
   onChangeDecision,
   onApplyPreset,
   onToggleRenderMode,
+  onCopyText,
 }: {
   doc: DocIr;
   ir: WorkspaceIr;
@@ -1978,6 +2058,7 @@ export function DocView({
   onChangeDecision: (id: string, value: DecisionValue) => void;
   onApplyPreset: (preset: PresetDef) => void;
   onToggleRenderMode: (mode: 'ghost' | 'clean') => void;
+  onCopyText?: (text: string) => void;
 }) {
   const { t } = useI18n();
   const blockComments = React.useMemo(() => {
@@ -2014,25 +2095,14 @@ export function DocView({
       if (seg.kind === 'media') {
         return <MediaRefPreview key={`m-${sIdx}`} media={seg.media} compact={false} />;
       }
-      const parts = seg.text.split(/(@[A-Za-z0-9_-]+(?:#[A-Za-z0-9_-]+)?)/g);
       return (
-        <React.Fragment key={`t-${sIdx}`}>
-          {parts.map((part, idx) => {
-            const m = part.match(/^@([A-Za-z0-9_-]+)(?:#([A-Za-z0-9_-]+))?$/);
-            if (m) {
-              return (
-                <RefLinkChip
-                  key={idx}
-                  refTarget={{ diagram: m[1], element: m[2] ?? null }}
-                  ir={ir}
-                  onJumpRef={onJumpRef}
-                  variant="inline-doc"
-                />
-              );
-            }
-            return <React.Fragment key={idx}>{part}</React.Fragment>;
-          })}
-        </React.Fragment>
+        <InlineRefText
+          key={`t-${sIdx}`}
+          text={seg.text}
+          ir={ir}
+          decisions={decisions}
+          onJumpRef={onJumpRef}
+        />
       );
     });
   };
@@ -2111,43 +2181,89 @@ export function DocView({
           ? { wrap: 'border-emerald-200 bg-emerald-50/70 text-emerald-950', Icon: Lightbulb, iconCls: 'text-emerald-600' }
           : { wrap: 'border-blue-200 bg-blue-50/60 text-slate-800', Icon: Info, iconCls: 'text-blue-600' };
     const Icon = style.Icon;
+    const docCopyId = formatViewCopyId('doc', doc.id);
+    const blockCopyId = formatElementCopyId('doc', doc.id, b.id);
+    const blockMenuItems: ArchContextMenuEntry[] = [
+      { kind: 'label', id: 'lbl', text: blockCopyId },
+      ...(onCopyText
+        ? [
+            {
+              kind: 'item' as const,
+              id: 'copy-doc-id',
+              label: t('contextMenu.copyDocId'),
+              icon: <Copy size={13} aria-hidden="true" />,
+              onSelect: () => onCopyText(docCopyId),
+            },
+            {
+              kind: 'item' as const,
+              id: 'copy-block-id',
+              label: t('contextMenu.copyBlockId'),
+              icon: <Copy size={13} aria-hidden="true" />,
+              onSelect: () => onCopyText(blockCopyId),
+            },
+            { kind: 'separator' as const, id: 'sep-copy' },
+          ]
+        : []),
+      {
+        kind: 'item',
+        id: 'inspect',
+        label: t('contextMenu.inspectAndComment'),
+        icon: <Info size={13} aria-hidden="true" />,
+        onSelect: () => onInspectTarget({ kind: 'doc_block', doc: doc.id, blockId: b.id }),
+      },
+    ];
     return (
-      <div
-        key={b.id}
-        data-block-id={b.id}
-        onClick={() => onSelectTarget({ kind: 'doc_block', doc: doc.id, blockId: b.id })}
-        onDoubleClick={() => onInspectTarget({ kind: 'doc_block', doc: doc.id, blockId: b.id })}
-        className={[
-          'relative rounded-xl border px-3.5 py-2.5 text-xs leading-relaxed transition-colors duration-150 cursor-pointer',
-          style.wrap,
-          active ? '' : 'opacity-35 border-dashed',
-          isSelected ? 'ring-2 ring-blue-600' : '',
-        ].join(' ')}
-      >
-        {commentCount > 0 && (
-          <button
-            type="button"
-            onClick={(ev) => {
-              ev.stopPropagation();
-              onInspectTarget({ kind: 'doc_block', doc: doc.id, blockId: b.id });
-            }}
-            aria-label={t('graph.openCommentsAria', { count: commentCount })}
-            className="absolute -top-2 -right-2 z-20 inline-flex items-center gap-0.5 rounded-full bg-rose-600 px-1.5 py-0.5 text-[11px] font-semibold text-white shadow-sm tabular-nums transition-transform duration-150 hover:scale-105 cursor-pointer"
-          >
-            <ChatCircleDots size={12} weight="fill" aria-hidden="true" />
-            {commentCount}
-          </button>
-        )}
-        {b.title && (
-          <div className="mb-1 flex items-center gap-1.5 font-semibold">
-            <Icon size={14} weight="fill" className={style.iconCls} aria-hidden="true" />
-            {b.title}
-          </div>
-        )}
-        <div className="whitespace-pre-line">{renderRichText(b.content)}</div>
-      </div>
+      <ArchContextMenu key={b.id} items={blockMenuItems}>
+        <div
+          data-block-id={b.id}
+          onClick={() => onSelectTarget({ kind: 'doc_block', doc: doc.id, blockId: b.id })}
+          onDoubleClick={() => onInspectTarget({ kind: 'doc_block', doc: doc.id, blockId: b.id })}
+          className={[
+            'relative rounded-xl border px-3.5 py-2.5 text-xs leading-relaxed transition-colors duration-150 cursor-pointer',
+            style.wrap,
+            active ? '' : 'opacity-35 border-dashed',
+            isSelected ? 'ring-2 ring-blue-600' : '',
+          ].join(' ')}
+        >
+          {commentCount > 0 && (
+            <button
+              type="button"
+              onClick={(ev) => {
+                ev.stopPropagation();
+                onInspectTarget({ kind: 'doc_block', doc: doc.id, blockId: b.id });
+              }}
+              aria-label={t('graph.openCommentsAria', { count: commentCount })}
+              className="absolute -top-2 -right-2 z-20 inline-flex items-center gap-0.5 rounded-full bg-rose-600 px-1.5 py-0.5 text-[11px] font-semibold text-white shadow-sm tabular-nums transition-transform duration-150 hover:scale-105 cursor-pointer"
+            >
+              <ChatCircleDots size={12} weight="fill" aria-hidden="true" />
+              {commentCount}
+            </button>
+          )}
+          {b.title && (
+            <div className="mb-1 flex items-center gap-1.5 font-semibold">
+              <Icon size={14} weight="fill" className={style.iconCls} aria-hidden="true" />
+              {b.title}
+            </div>
+          )}
+          <div className="whitespace-pre-line">{renderRichText(b.content)}</div>
+        </div>
+      </ArchContextMenu>
     );
   };
+
+  const docViewCopyId = formatViewCopyId('doc', doc.id);
+  const docCanvasMenuItems: ArchContextMenuEntry[] = onCopyText
+    ? [
+        { kind: 'label', id: 'lbl', text: docViewCopyId },
+        {
+          kind: 'item',
+          id: 'copy-doc-id',
+          label: t('contextMenu.copyDocId'),
+          icon: <Copy size={13} aria-hidden="true" />,
+          onSelect: () => onCopyText(docViewCopyId),
+        },
+      ]
+    : [];
 
   return (
     <div className="flex h-full flex-col bg-white">
@@ -2160,9 +2276,11 @@ export function DocView({
         onToggleRenderMode={onToggleRenderMode}
         onInspectDecision={(id) => onInspectTarget({ kind: 'decision', id })}
       />
-      <div ref={docScrollRef} className="arch-doc-canvas flex-1 overflow-auto space-y-3 p-4">
-        {doc.blocks.map((b) => renderBlock(b))}
-      </div>
+      <ArchContextMenu items={docCanvasMenuItems}>
+        <div ref={docScrollRef} className="arch-doc-canvas flex-1 overflow-auto space-y-3 p-4">
+          {doc.blocks.map((b) => renderBlock(b))}
+        </div>
+      </ArchContextMenu>
     </div>
   );
 }

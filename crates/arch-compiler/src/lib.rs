@@ -350,4 +350,207 @@ graph g1 "G" {
         assert!(ir.diagnostics.iter().any(|d| d.message.contains("unknown option 'Z'")));
         assert!(ir.diagnostics.iter().any(|d| d.message.contains("NO_SUCH_NODE")));
     }
+
+    #[test]
+    fn parses_and_validates_node_drilldown_and_cycles() {
+        let ok_src = r#"
+graph parent_flow "顶层主图" {
+  N1 "复合步骤" {
+    drilldown: @child_detail
+  }
+  N2 "时序步骤" {
+    subgraph: @child_seq
+  }
+  N1 -> N2
+}
+graph child_detail "子图详情" {
+  C1 "子步骤一"
+  C2 "子步骤二"
+  C1 -> C2
+}
+sequence child_seq "子时序" {
+  participant A "A"
+  participant B "B"
+  A ->> B : "调用"
+}
+"#;
+        let ir = compile_sources("/tmp/drilldown_ok", &[("main.arch".into(), ok_src.into())]);
+        assert!(!ir.has_errors(), "diagnostics: {:?}", ir.diagnostics);
+        assert!(ir.diagnostics.is_empty(), "diagnostics: {:?}", ir.diagnostics);
+        assert_eq!(
+            ir.graphs[0].nodes[0].drilldown.as_ref().map(|r| r.diagram.as_str()),
+            Some("child_detail")
+        );
+        assert_eq!(
+            ir.graphs[0].nodes[1].drilldown.as_ref().map(|r| r.diagram.as_str()),
+            Some("child_seq")
+        );
+
+        let bad_src = r#"
+graph g_a "图 A" {
+  N_SELF "自引用" { drilldown: @g_a }
+  N_CYC  "循环"   { drilldown: @g_b }
+  N_MISS "缺失"   { drilldown: @missing_sub }
+}
+graph g_b "图 B" {
+  NB "回到 A" { drilldown: @g_a }
+}
+"#;
+        let bad = compile_sources("/tmp/drilldown_bad", &[("bad.arch".into(), bad_src.into())]);
+        assert!(bad.has_errors());
+        assert!(bad
+            .diagnostics
+            .iter()
+            .any(|d| d.severity == "error" && d.message.contains("cannot drill down into its own graph")));
+        assert!(bad
+            .diagnostics
+            .iter()
+            .any(|d| d.severity == "error" && d.message.contains("missing_sub")));
+        assert!(bad
+            .diagnostics
+            .iter()
+            .any(|d| d.severity == "warning" && d.message.contains("Cyclic drilldown detected")));
+    }
+
+    #[test]
+    fn parses_and_resolves_code_anchors_with_ghe_repos_across_all_views() {
+        let src = r#"
+workspace "代码锚点全视图测试" {
+  git_host: "https://ghe.example.internal"
+  repo core: "acme/order-core"
+  repo web {
+    url:  "https://github.com/acme/storefront"
+    ref:  "release/v2"
+    root: "packages/web/src"
+  }
+}
+
+graph g "主图" {
+  N1 "订单状态机" {
+    code: [
+      "core:src/OrderMachine.java:42-98",
+      "web@v2.1.0:pages/Checkout.tsx#L12",
+      "https://github.com/acme/shared/blob/main/types.ts#L5-L19",
+      "LegacyOnly.java"
+    ]
+    note: "详见 @code(\"core:src/OrderValidator.java:10-20\")"
+  }
+}
+
+sequence seq "时序" {
+  participant ORD "订单服务" {
+    code: ["core:src/OrderController.java:1-50"]
+  }
+  participant PAY "支付服务"
+  ORD ->> PAY : "发起扣款" {
+    note: "见 @code(core:src/PayClient.java:30-45)"
+    code: ["core:src/PayClient.java:30-45"]
+  }
+}
+
+er model "实体" {
+  entity orders "订单表" {
+    note: "迁移脚本 @code(core:sql/01-orders.sql:1-28)"
+    code: ["core:sql/01-orders.sql:1-28"]
+    code : varchar(64) [PK]
+    order_no : varchar(64)
+  }
+}
+
+timeline jobs "调度" {
+  axis: time("00:00" .. "24:00", tick: 4h)
+  lane L1 "主链" {
+    bar B1 "日终对账" ["02:00" .. "03:00"] {
+      code: ["core:src/ReconJob.java:80-120"]
+    }
+  }
+}
+
+table t "清册" {
+  columns: [模块, 说明]
+  | 订单 | 入口 @code("web:pages/OrderList.tsx:15-30") | #R1 @code("core:src/OrderService.java:1-15")
+}
+
+doc d "说明文档" {
+  callout info "代码索引" {
+    """
+    核心逻辑见 @code("core:src/OrderMachine.java:42-98")。
+    """
+  }
+}
+
+board b "问题看板" {
+  columns: [open, done]
+  item BUG-1 "状态回退异常" {
+    column: open
+    code: ["core:src/OrderMachine.java:70-85"]
+    description: "触发于 @code(web:pages/Checkout.tsx:12-20)"
+  }
+}
+"#;
+        let ir = compile_sources("/tmp/code_anchors_ok", &[("main.arch".into(), src.into())]);
+        assert!(!ir.has_errors(), "diagnostics: {:?}", ir.diagnostics);
+        assert!(ir.diagnostics.is_empty(), "diagnostics: {:?}", ir.diagnostics);
+
+        assert_eq!(ir.meta.git_host.as_deref(), Some("https://ghe.example.internal"));
+        assert_eq!(
+            ir.meta.repos["core"].url,
+            "https://ghe.example.internal/acme/order-core"
+        );
+
+        let node_refs = &ir.graphs[0].nodes[0].code_refs;
+        assert_eq!(node_refs.len(), 4);
+        assert_eq!(
+            node_refs[0].url.as_deref(),
+            Some("https://ghe.example.internal/acme/order-core/blob/main/src/OrderMachine.java#L42-L98")
+        );
+        assert_eq!(
+            node_refs[1].url.as_deref(),
+            Some("https://github.com/acme/storefront/blob/v2.1.0/packages/web/src/pages/Checkout.tsx#L12")
+        );
+        assert_eq!(
+            node_refs[2].url.as_deref(),
+            Some("https://github.com/acme/shared/blob/main/types.ts#L5-L19")
+        );
+        assert_eq!(node_refs[3].url, None);
+
+        // Sequence participant & message
+        assert_eq!(ir.sequences[0].participants[0].code_refs.len(), 1);
+        match &ir.sequences[0].steps[0] {
+            arch_ir::SequenceStepIr::Message { code_refs, .. } => {
+                assert_eq!(code_refs.len(), 1);
+                assert_eq!(code_refs[0].line_start, Some(30));
+                assert_eq!(code_refs[0].line_end, Some(45));
+            }
+            _ => panic!("expected message step"),
+        }
+
+        // ER entity kept both `code: [...]` metadata and `code : varchar(64)` column
+        let ent = &ir.ers[0].entities[0];
+        assert_eq!(ent.code_refs.len(), 1);
+        assert_eq!(ent.fields.len(), 2);
+        assert_eq!(ent.fields[0].name, "code");
+
+        // Timeline, Table, Board
+        assert_eq!(ir.timelines[0].lanes[0].bars[0].code_refs.len(), 1);
+        assert_eq!(ir.tables[0].rows[0].code_refs.len(), 1);
+        assert_eq!(ir.boards[0].items[0].code_refs.len(), 1);
+
+        // Negative checks: unknown repo alias warning + inverted line range error in doc
+        let bad_src = r#"
+workspace "校验测试" {
+  repo core: "acme/order-core"
+}
+doc d "错误文档" {
+  callout info "校验" {
+    """
+    错别名 @code("missing:src/A.java:10") 与倒置行号 @code("core:src/A.java:50-10")。
+    """
+  }
+}
+"#;
+        let bad = compile_sources("/tmp/code_anchors_bad", &[("bad.arch".into(), bad_src.into())]);
+        assert!(bad.diagnostics.iter().any(|d| d.severity == "warning" && d.message.contains("unknown repo alias 'missing'")));
+        assert!(bad.diagnostics.iter().any(|d| d.severity == "error" && d.message.contains("end line (10) must be >= start line (50)")));
+    }
 }

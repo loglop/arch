@@ -41,6 +41,8 @@ fn sample_bundle() -> WorkspaceBundle {
                 cells: vec!["城镇主图".into(), "0x01".into(), "拉多镇".into(), "[已对齐]".into()],
                 when: None,
                 refs: vec![],
+                code: vec![],
+                code_refs: vec![],
                 span: None,
             },
             TableRowIr {
@@ -48,6 +50,8 @@ fn sample_bundle() -> WorkspaceBundle {
                 cells: vec!["城镇室内".into(), "0x2A".into(), "罗克镇 · 旅馆".into(), "[部分]".into()],
                 when: None,
                 refs: vec![],
+                code: vec![],
+                code_refs: vec![],
                 span: None,
             },
             TableRowIr {
@@ -58,6 +62,8 @@ fn sample_bundle() -> WorkspaceBundle {
                     value: DecisionValue::String("full".into()),
                 }),
                 refs: vec![],
+                code: vec![],
+                code_refs: vec![],
                 span: None,
             },
         ],

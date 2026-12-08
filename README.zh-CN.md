@@ -11,7 +11,7 @@
 - **在线无服务演播室（纯前端 WASM）**：[https://arch.loglop.app](https://arch.loglop.app)
 - **产品官网与 Skill 下载**：[https://arch.loglop.org](https://arch.loglop.org)
 - **通用 Agent Skill（单一真相源）**：[`skills/arch/SKILL.md`](./skills/arch/SKILL.md)
-- **预编译发布包**：[GitHub Releases (`v0.2.0`)](https://github.com/loglop/arch/releases) · [更新日志 (CHANGELOG)](./CHANGELOG.md)
+- **预编译发布包**：[GitHub Releases (`v0.2.1`)](https://github.com/loglop/arch/releases) · [更新日志 (CHANGELOG)](./CHANGELOG.md)
 
 ---
 
@@ -85,16 +85,16 @@ graph checkout_flow "核心履约路径" {
 
 ## 安装与构建
 
-### 下载预编译发布包（`v0.2.0`）
+### 下载预编译发布包（`v0.2.1`）
 
-前往 [GitHub Releases](https://github.com/loglop/arch/releases/tag/v0.2.0) 下载对应平台产物，并可用 `SHA256SUMS.txt` 校验完整性：
+前往 [GitHub Releases](https://github.com/loglop/arch/releases/tag/v0.2.1) 下载对应平台产物，并可用 `SHA256SUMS.txt` 校验完整性：
 
-- **macOS (Apple Silicon)**：`arch-v0.2.0-aarch64-apple-darwin.tar.gz`（桌面 GUI + Web 服务端 + CLI）
-- **macOS (Intel)**：`arch-v0.2.0-x86_64-apple-darwin.tar.gz`（桌面 GUI + Web 服务端 + CLI）
-- **Windows (x64)**：`arch-v0.2.0-x86_64-pc-windows-msvc.zip`（WebView2 GUI + Web 服务端 + CLI）
-- **Linux (x64 静态 musl)**：`arch-v0.2.0-x86_64-unknown-linux-musl.tar.gz`（无头 Web 服务端 + CLI）
-- **纯前端自托管静态包**：`arch-v0.2.0-web-standalone.tar.gz`（无服务 WASM 演播室）
-- **跨 Agent 技能压缩包**：`arch-v0.2.0-skill.zip`（含 `arch/SKILL.md`，适配 AGY / Claude Code / Codex / Cursor）
+- **macOS (Apple Silicon)**：`arch-v0.2.1-aarch64-apple-darwin.tar.gz`（桌面 GUI + Web 服务端 + CLI）
+- **macOS (Intel)**：`arch-v0.2.1-x86_64-apple-darwin.tar.gz`（桌面 GUI + Web 服务端 + CLI）
+- **Windows (x64)**：`arch-v0.2.1-x86_64-pc-windows-msvc.zip`（WebView2 GUI + Web 服务端 + CLI）
+- **Linux (x64 静态 musl)**：`arch-v0.2.1-x86_64-unknown-linux-musl.tar.gz`（无头 Web 服务端 + CLI）
+- **纯前端自托管静态包**：`arch-v0.2.1-web-standalone.tar.gz`（无服务 WASM 演播室）
+- **跨 Agent 技能压缩包**：`arch-v0.2.1-skill.zip`（含 `arch/SKILL.md`，适配 AGY / Claude Code / Codex / Cursor）
 
 ### 从源码构建
 

@@ -58,6 +58,7 @@ impl<'a> Parser<'a> {
                         Vec::new()
                     };
                     let mut shape = None;
+                    let mut code = Vec::new();
                     let mut links = Vec::new();
                     if self.eat(&TokenKind::LBrace) {
                         loop {
@@ -74,6 +75,7 @@ impl<'a> Parser<'a> {
                             self.eat(&TokenKind::Colon);
                             match k.as_str() {
                                 "shape" => shape = self.expect_ident_or_string(),
+                                "code" => code = self.parse_string_or_ident_list(),
                                 "link" | "links" => links = self.parse_ref_list(),
                                 _ => {
                                     let _ = self.parse_loose_json_value();
@@ -87,6 +89,8 @@ impl<'a> Parser<'a> {
                         title: ptitle,
                         shape,
                         badges,
+                        code,
+                        code_refs: Vec::new(),
                         links,
                         span: Some(p_span),
                     });
@@ -152,6 +156,31 @@ impl<'a> Parser<'a> {
                 };
                 self.eat(&TokenKind::Colon);
                 let label = self.expect_string().unwrap_or_default();
+                let mut note = None;
+                let mut code = Vec::new();
+                if self.eat(&TokenKind::LBrace) {
+                    loop {
+                        self.skip_newlines();
+                        if self.eat(&TokenKind::RBrace)
+                            || matches!(self.peek().kind, TokenKind::Eof)
+                        {
+                            break;
+                        }
+                        let Some(k) = self.expect_ident() else {
+                            self.advance();
+                            continue;
+                        };
+                        self.eat(&TokenKind::Colon);
+                        match k.as_str() {
+                            "note" => note = self.expect_string(),
+                            "code" => code = self.parse_string_or_ident_list(),
+                            _ => {
+                                let _ = self.parse_loose_json_value();
+                            }
+                        }
+                        self.eat(&TokenKind::Comma);
+                    }
+                }
                 let step_id = format!("sm_{}", seq.steps.len());
                 seq.steps.push(SequenceStepIr::Message {
                     id: step_id,
@@ -159,7 +188,9 @@ impl<'a> Parser<'a> {
                     to,
                     arrow,
                     label,
-                    note: None,
+                    note,
+                    code,
+                    code_refs: Vec::new(),
                     when: active_when.cloned(),
                 });
                 continue;
@@ -268,6 +299,8 @@ impl<'a> Parser<'a> {
             title,
             badges,
             note: None,
+            code: Vec::new(),
+            code_refs: Vec::new(),
             fields: Vec::new(),
             when: active_when.cloned(),
             span: Some(span),
@@ -291,6 +324,27 @@ impl<'a> Parser<'a> {
                         self.parse_entity_fields(ent, Some(&combined));
                     }
                 }
+                continue;
+            }
+            // 实体级元属性：`code: [...]` 或 `note: "..."`（通过值形态与同名数据库字段如 `code : varchar(64)` 严格消歧）
+            if matches!(self.peek().kind, TokenKind::Ident(ref k) if k == "code")
+                && matches!(self.peek_n(1).kind, TokenKind::Colon)
+                && matches!(self.peek_n(2).kind, TokenKind::LBracket)
+            {
+                self.advance();
+                self.eat(&TokenKind::Colon);
+                ent.code = self.parse_string_or_ident_list();
+                self.eat(&TokenKind::Comma);
+                continue;
+            }
+            if matches!(self.peek().kind, TokenKind::Ident(ref k) if k == "note")
+                && matches!(self.peek_n(1).kind, TokenKind::Colon)
+                && matches!(self.peek_n(2).kind, TokenKind::String(_))
+            {
+                self.advance();
+                self.eat(&TokenKind::Colon);
+                ent.note = self.expect_string();
+                self.eat(&TokenKind::Comma);
                 continue;
             }
             let Some(fname) = self.expect_ident() else {
@@ -522,6 +576,7 @@ impl<'a> Parser<'a> {
                 let mut note = None;
                 let mut risk = None;
                 let mut tentative = false;
+                let mut code = Vec::new();
                 let mut links = Vec::new();
                 if self.eat(&TokenKind::LBrace) {
                     loop {
@@ -544,6 +599,7 @@ impl<'a> Parser<'a> {
                                     tentative = matches!(v.as_str(), "true" | "1" | "yes");
                                 }
                             }
+                            "code" => code = self.parse_string_or_ident_list(),
                             "link" | "links" => links = self.parse_ref_list(),
                             _ => {
                                 let _ = self.parse_loose_json_value();
@@ -561,6 +617,8 @@ impl<'a> Parser<'a> {
                     note,
                     risk,
                     tentative,
+                    code,
+                    code_refs: Vec::new(),
                     links,
                     when: active_when.cloned(),
                     span: Some(bspan),
@@ -1169,6 +1227,8 @@ impl<'a> Parser<'a> {
             description: String::new(),
             repro_steps: None,
             target: None,
+            code: Vec::new(),
+            code_refs: Vec::new(),
             when: active_when.cloned(),
             span: Some(span),
         };
@@ -1207,6 +1267,9 @@ impl<'a> Parser<'a> {
                     }
                     "link" | "target" | "ref" => {
                         item.target = self.parse_ref_target();
+                    }
+                    "code" => {
+                        item.code = self.parse_string_or_ident_list();
                     }
                     _ => {
                         let _ = self.parse_loose_json_value();
@@ -1452,6 +1515,7 @@ fn parse_pipe_table_row(
     let mut row_id = format!("R{}", row_idx + 1);
     let mut when_expr = None;
     let mut refs: Vec<RefTarget> = Vec::new();
+    let mut code: Vec<String> = Vec::new();
 
     if !tail_part.is_empty() {
         match crate::lexer::tokenize(tail_part) {
@@ -1473,6 +1537,19 @@ fn parse_pipe_table_row(
                                 {
                                     if let Some(r) = sub.parse_ref_target() {
                                         refs.push(r);
+                                    } else {
+                                        sub.advance();
+                                    }
+                                    sub.eat(&TokenKind::Comma);
+                                }
+                            }
+                        } else if sub.eat_ident("code") {
+                            if sub.eat(&TokenKind::LParen) {
+                                while !sub.eat(&TokenKind::RParen)
+                                    && !matches!(sub.peek().kind, TokenKind::Eof)
+                                {
+                                    if let Some(c) = sub.expect_ident_or_string() {
+                                        code.push(c);
                                     } else {
                                         sub.advance();
                                     }
@@ -1508,6 +1585,8 @@ fn parse_pipe_table_row(
         cells,
         when: when_expr,
         refs,
+        code,
+        code_refs: Vec::new(),
         span: Some(span),
     })
 }

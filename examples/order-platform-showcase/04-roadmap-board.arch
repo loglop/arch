@@ -41,8 +41,9 @@ board delivery_board "交付任务与缺陷看板" {
     column: open
     priority: P1
     tags: [清算, 对账]
-    note: "多主体分账重试时需防止重复入账"
+    note: "多主体分账重试时需防止重复入账，排查入口 @code(\"core@release/split-v2:ledger-service/src/SplitLedgerService.java#L18-L90\")"
     steps: "1. 切换至分账模式 2. 模拟网关回调超时重试 3. 检查子单流水唯一性"
+    code: ["core@release/split-v2:ledger-service/src/SplitLedgerService.java#L18-L90"]
     link: @checkout_flow#N_ORD
   }
 

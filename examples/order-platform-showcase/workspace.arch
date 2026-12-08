@@ -1,7 +1,15 @@
 workspace "订单与履约平台架构演进（Arch 全功能示例）" {
   theme: light
   asset media: "./assets"
+  git_host: "https://git.example.internal"
+  repo core: "commerce/order-platform"
+  repo gateway {
+    url:  "https://github.com/example/api-gateway"
+    ref:  "main"
+    root: "src/main/java"
+  }
   badge 待确认   { color: slate }
+  badge "?"      { color: amber }
   badge 复用     { color: green,   weight: 0 }
   badge 微调     { color: amber,   weight: 1 }
   badge 新开发   { color: red,     weight: 3 }

@@ -33,6 +33,8 @@ import type {
   WorkspaceIr,
 } from '../types/arch';
 import { badgeStyle, collectExprDecisions, evalCondition } from '../lib/eval';
+import { hasInlineCodeAnchors, splitTextWithCodeAnchors } from '../lib/codeAnchors';
+import { CodeAnchorInlineChip } from './CodeAnchorChip';
 import { useI18n } from '../lib/i18n';
 import { useTheme } from '../lib/theme';
 import { ArchEdge, type ArchEdgeRoutingData } from './ArchEdge';
@@ -490,7 +492,17 @@ const ErEntityNode = React.memo(function ErEntityNode({ data }: NodeProps) {
                   <span className="truncate font-mono font-medium text-slate-900">{f.name}</span>
                 </div>
                 {(!compactMode || expanded) && f.note && (
-                  <p className="mt-0.5 truncate text-[10px] text-slate-500">{f.note}</p>
+                  <p className="mt-0.5 truncate text-[10px] text-slate-500">
+                    {hasInlineCodeAnchors(f.note)
+                      ? splitTextWithCodeAnchors(f.note, ir.meta).map((seg, sIdx) =>
+                          seg.kind === 'code' ? (
+                            <CodeAnchorInlineChip key={sIdx} anchor={seg.anchor} />
+                          ) : (
+                            <React.Fragment key={sIdx}>{seg.text}</React.Fragment>
+                          )
+                        )
+                      : f.note}
+                  </p>
                 )}
               </div>
               <div className="flex shrink-0 items-center gap-1">

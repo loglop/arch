@@ -336,6 +336,17 @@ export async function copyText(text: string): Promise<void> {
   await navigator.clipboard.writeText(text);
 }
 
+/** 统一打开外部 http(s) 链接：桌面端经受控 IPC 唤起系统浏览器，Web/WASM 端在新标签打开。 */
+export async function openExternalUrl(url: string): Promise<void> {
+  const trimmed = url.trim();
+  if (!/^https?:\/\//i.test(trimmed)) return;
+  if (window.__APP_BRIDGE__) {
+    await window.__APP_BRIDGE__.invoke('open_external', { url: trimmed });
+    return;
+  }
+  window.open(trimmed, '_blank', 'noopener,noreferrer');
+}
+
 export async function downloadText(
   filename: string,
   text: string,

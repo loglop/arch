@@ -219,7 +219,10 @@ pub fn run_desktop(
                     .unwrap()
             }
         })
-        .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
+        .with_new_window_req_handler(|url, _| {
+            let _ = open_external_url(&url);
+            NewWindowResponse::Deny
+        })
         .with_ipc_handler(move |req| {
             let Ok(msg) = serde_json::from_str::<IpcMessage>(req.body()) else {
                 return;
@@ -316,6 +319,17 @@ pub fn run_desktop(
                                 }
                             }
                             Err(e) => DispatchResponse::err(400, format!("Invalid base64 payload: {e}")),
+                        }
+                    }
+                    "open_external" => {
+                        let url = msg
+                            .payload
+                            .get("url")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("");
+                        match open_external_url(url) {
+                            Ok(_) => DispatchResponse::ok(json!({ "opened": true })),
+                            Err(e) => DispatchResponse::err(400, e),
                         }
                     }
                     other => DispatchResponse::err(400, format!("Unknown IPC action: {}", other)),
@@ -427,6 +441,37 @@ fn hex_val(b: u8) -> Option<u8> {
         b'A'..=b'F' => Some(b - b'A' + 10),
         _ => None,
     }
+}
+
+fn open_external_url(url: &str) -> Result<(), String> {
+    let trimmed = url.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if (!lower.starts_with("https://") && !lower.starts_with("http://"))
+        || trimmed.chars().any(char::is_whitespace)
+    {
+        return Err("Only valid http:// or https:// URLs can be opened externally".into());
+    }
+    #[cfg(target_os = "macos")]
+    let mut cmd = {
+        let mut c = std::process::Command::new("open");
+        c.arg(trimmed);
+        c
+    };
+    #[cfg(target_os = "windows")]
+    let mut cmd = {
+        let mut c = std::process::Command::new("rundll32");
+        c.args(["url.dll,FileProtocolHandler", trimmed]);
+        c
+    };
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+    let mut cmd = {
+        let mut c = std::process::Command::new("xdg-open");
+        c.arg(trimmed);
+        c
+    };
+    cmd.spawn()
+        .map(|_| ())
+        .map_err(|e| format!("Failed to launch system browser: {e}"))
 }
 
 #[cfg(target_os = "macos")]

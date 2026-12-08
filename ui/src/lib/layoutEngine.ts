@@ -43,7 +43,17 @@ export interface ComputedGraphLayout {
 function estimateTextVisualWidth(s: string): number {
   let w = 0;
   for (const ch of s) {
-    w += ch.charCodeAt(0) > 0x7f ? 1.0 : 0.56;
+    const code = ch.charCodeAt(0);
+    if (code > 0x7f) {
+      w += 1.0;
+    } else if (code >= 65 && code <= 90) {
+      // 大写 ASCII（含 UPPER_SNAKE_CASE 键名）在无衬线字体下显著宽于小写字母
+      w += 0.74;
+    } else if ((code >= 48 && code <= 57) || ch === '_' || ch === '-' || ch === '/') {
+      w += 0.62;
+    } else {
+      w += 0.56;
+    }
   }
   return w;
 }
@@ -52,31 +62,43 @@ function estimateNodeSize(
   node: ResolvedNode,
   ruleW?: number | null,
   ruleMinH?: number | null,
-  backlinkChipCount = 0
+  backlinkChipCount = 0,
+  measuredHeight?: number | null
 ): [number, number] {
   const hasMeta = node.meta.length > 0;
   const w = ruleW ?? (hasMeta ? META_NODE_W : DEFAULT_NODE_W);
-  const charsPerLine = Math.max(18, Math.floor((w - 32) / 11.5));
+  // 标题多行估算：扣除卡片内边距与右侧风险/状态角标宽度
+  const titleCharsPerLine = Math.max(12, Math.floor(((w - 60) / 13) * 0.92));
+  const titleLines = Math.max(1, Math.ceil(estimateTextVisualWidth(node.title) / titleCharsPerLine));
+  const extraTitleHeight = (titleLines - 1) * 18;
+
+  const charsPerLine = Math.max(16, Math.floor(((w - 32) / 11.5) * 0.92));
   const subLines = node.sub ? Math.max(1, Math.ceil(estimateTextVisualWidth(node.sub) / charsPerLine)) : 0;
 
   let metaHeight = 0;
   if (hasMeta) {
     metaHeight += 14; // border-t + padding
     for (const item of node.meta) {
-      const keyW = Math.min(72, Math.max(36, estimateTextVisualWidth(item.key) * 10 + 14));
-      const valCharsPerLine = Math.max(12, Math.floor((w - 36 - keyW) / 11));
+      const keyW = Math.min(80, Math.max(40, estimateTextVisualWidth(item.key) * 10.5 + 14));
+      // 乘 0.9 计入中英混排与词边界换行带来的右侧留白损耗
+      const valCharsPerLine = Math.max(10, Math.floor(((w - 38 - keyW) / 11) * 0.9));
       const lines = Math.max(1, Math.ceil(estimateTextVisualWidth(item.value) / valCharsPerLine));
       metaHeight += lines * 16 + 5;
     }
   }
 
-  const totalChips = node.badges.length + node.links.length + backlinkChipCount;
+  // 正向链接与反向关联表统一收纳为 1 颗「关联 N」胶囊，按 1 枚芯片估算高度避免留白过大；"?" 角标渲染在右上角不占底栏
+  const linkTagCount = node.links.length > 0 || backlinkChipCount > 0 ? 1 : 0;
+  const visibleBottomBadges = node.badges.filter((b) => b !== '?');
+  const totalChips = visibleBottomBadges.length + linkTagCount;
   const chipsPerRow = w >= 300 ? 3.0 : 2.2;
   const chipRows = totalChips === 0 ? 0 : Math.ceil(totalChips / chipsPerRow);
   const chipHeight = chipRows > 0 ? chipRows * 23 + 8 : 0;
+  const drilldownFooterHeight = node.drilldown ? 36 : 0;
 
-  const baseH = 44 + subLines * 17 + metaHeight + chipHeight;
-  return [w, Math.max(ruleMinH ?? DEFAULT_NODE_H, baseH)];
+  const baseH = 44 + extraTitleHeight + subLines * 17 + metaHeight + chipHeight + drilldownFooterHeight;
+  const measuredH = measuredHeight && measuredHeight > 0 ? Math.ceil(measuredHeight) : 0;
+  return [w, Math.max(ruleMinH ?? DEFAULT_NODE_H, baseH, measuredH)];
 }
 
 function applyOrder<T extends { id: string }>(items: T[], orderIds: string[] | undefined): T[] {
@@ -196,8 +218,25 @@ function layoutChildrenInBox(
       cy += (rowHeights[r] ?? DEFAULT_NODE_H) + gapY;
     }
 
+    // 网格模式默认按行等高、单列卡片按列等宽拉伸，避免同排卡片高矮不齐导致横向连线在窄缝内折弯
+    const align = container?.align ?? 'stretch';
     for (const item of cellCoords) {
-      positions.set(item.node.id, [colX[item.col] ?? GROUP_PAD_X, rowY[item.row] ?? GROUP_PAD_TOP]);
+      const [w, h] = sizes.get(item.node.id) ?? [DEFAULT_NODE_W, DEFAULT_NODE_H];
+      const rowH = rowHeights[item.row] ?? h;
+      const cellW = item.spanC === 1 ? (colWidths[item.col] ?? w) : w;
+      if (align === 'stretch') {
+        sizes.set(item.node.id, [cellW, rowH]);
+      }
+      const yOffset =
+        align === 'center'
+          ? Math.max(0, (rowH - h) / 2)
+          : align === 'end'
+            ? Math.max(0, rowH - h)
+            : 0;
+      positions.set(item.node.id, [
+        colX[item.col] ?? GROUP_PAD_X,
+        (rowY[item.row] ?? GROUP_PAD_TOP) + yOffset,
+      ]);
     }
     return {
       positions,
@@ -330,7 +369,8 @@ export async function computeGraphLayout(
   ir: WorkspaceIr,
   decisions: Record<string, DecisionValue>,
   renderMode: string,
-  comments: CommentEntry[]
+  comments: CommentEntry[],
+  measuredHeights?: ReadonlyMap<string, number>
 ): Promise<ComputedGraphLayout> {
   const resolvedNodes = graph.nodes.map((n) => resolveNode(n, decisions));
   const visibleNodes =
@@ -342,7 +382,10 @@ export async function computeGraphLayout(
   for (const n of visibleNodes) {
     const rule = graph.layout.nodes[n.id];
     const blCount = backlinkIndex.get(n.id)?.length ?? 0;
-    sizes.set(n.id, estimateNodeSize(n, rule?.width, rule?.minHeight, blCount));
+    sizes.set(
+      n.id,
+      estimateNodeSize(n, rule?.width, rule?.minHeight, blCount, measuredHeights?.get(n.id))
+    );
   }
 
   // Comment counts by node/group

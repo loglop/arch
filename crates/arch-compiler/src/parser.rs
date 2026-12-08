@@ -3,7 +3,7 @@ use crate::parser_helpers::Parser;
 use arch_ir::{
     parse_single_media_ref, BadgeDef, ChoiceGroupIr, ConditionExpr, DecisionDef, DecisionOption,
     EdgeIr, GraphIr, GroupIr, MediaRefIr, NodeChoiceMeta, NodeIr, NodeMetaItem, PresetDef,
-    WorkspaceIr,
+    RepoDef, WorkspaceIr,
 };
 
 impl<'a> Parser<'a> {
@@ -89,6 +89,92 @@ impl<'a> Parser<'a> {
                         ir.meta.assets.insert(alias, rel_path);
                     }
                 }
+            } else if self.eat_ident("git_host") {
+                self.eat(&TokenKind::Colon);
+                if let Some(host) = self.expect_string() {
+                    ir.meta.git_host = Some(host);
+                }
+            } else if self.eat_ident("repo") {
+                let rspan = self.peek().span(&self.file);
+                let mut name = "default".to_string();
+                let mut url = String::new();
+                let mut git_ref = "main".to_string();
+                let mut root: Option<String> = None;
+
+                // 支持三种写法：
+                // 1) `repo { url: "...", ref: "main", root: "src" }`（缺省别名 default）
+                // 2) `repo "org/app"` 或 `repo "https://..." { ref: "main" }`（缺省别名 default）
+                // 3) `repo backend: "org/app"` 或 `repo backend { url: "...", ref: "main", root: "src" }`
+                if !matches!(self.peek().kind, TokenKind::LBrace) {
+                    let is_unnamed_url = matches!(self.peek().kind, TokenKind::String(_))
+                        && !matches!(
+                            self.peek_n(1).kind,
+                            TokenKind::Colon | TokenKind::String(_)
+                        )
+                        && matches!(
+                            self.peek().kind,
+                            TokenKind::String(ref s) if s.contains('/') || s.contains("://")
+                        );
+                    if is_unnamed_url {
+                        if let Some(u) = self.expect_string() {
+                            url = u;
+                        }
+                    } else if let Some(alias) = self.expect_ident_or_string() {
+                        name = alias;
+                        self.eat(&TokenKind::Colon);
+                        if matches!(self.peek().kind, TokenKind::String(_))
+                            && let Some(u) = self.expect_string()
+                        {
+                            url = u;
+                        }
+                    }
+                }
+
+                if self.eat(&TokenKind::LBrace) {
+                    loop {
+                        self.skip_newlines();
+                        if self.eat(&TokenKind::RBrace)
+                            || matches!(self.peek().kind, TokenKind::Eof)
+                        {
+                            break;
+                        }
+                        let Some(k) = self.expect_ident() else {
+                            self.advance();
+                            continue;
+                        };
+                        self.eat(&TokenKind::Colon);
+                        match k.as_str() {
+                            "url" => {
+                                if let Some(u) = self.expect_string() {
+                                    url = u;
+                                }
+                            }
+                            "ref" | "branch" => {
+                                if let Some(r) = self.expect_ident_or_string() {
+                                    git_ref = r;
+                                }
+                            }
+                            "root" | "prefix" => {
+                                root = self.expect_string();
+                            }
+                            _ => {
+                                let _ = self.parse_loose_json_value();
+                            }
+                        }
+                        self.eat(&TokenKind::Comma);
+                    }
+                }
+
+                ir.meta.repos.insert(
+                    name.clone(),
+                    RepoDef {
+                        name,
+                        url,
+                        git_ref,
+                        root,
+                        span: Some(rspan),
+                    },
+                );
             } else if self.eat_ident("badge") {
                 if let Some(name) = self.expect_ident_or_string() {
                     let mut def = BadgeDef {
@@ -637,8 +723,10 @@ impl<'a> Parser<'a> {
             risk: None,
             impact: None,
             code: Vec::new(),
+            code_refs: Vec::new(),
             jira: Vec::new(),
             links: Vec::new(),
+            drilldown: None,
             media: None,
             audio: None,
             meta: Default::default(),
@@ -681,6 +769,7 @@ impl<'a> Parser<'a> {
                     "code" => node.code = self.parse_string_or_ident_list(),
                     "jira" => node.jira = self.parse_string_or_ident_list(),
                     "link" | "links" => node.links = self.parse_ref_list(),
+                    "drilldown" | "subgraph" => node.drilldown = self.parse_ref_target(),
                     "media" => node.media = self.parse_media_ref_value(),
                     "audio" => node.audio = self.parse_media_ref_value(),
                     "meta" => {

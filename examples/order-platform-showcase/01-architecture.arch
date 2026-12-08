@@ -8,7 +8,7 @@ graph checkout_flow "订单履约核心架构演进" {
   group S1 "阶段 1：统一接入与风控前置" {
     N_GW "API 网关与限流" [复用] {
       sub:  "统一鉴权 · 幂等令牌校验 · 灰度路由"
-      code: ["GatewayAuthFilter.java"]
+      code: ["gateway:com/example/gateway/GatewayAuthFilter.java:45-112"]
       link: [@checkout_seq#GW]
     }
     N_RISK "交易风控引擎" [微调] {
@@ -17,24 +17,32 @@ graph checkout_flow "订单履约核心架构演进" {
       link: [@task_catalog#T_RISK]
     }
     N_GW -> N_RISK : "前置风控校验"
+    N_PENDING_TAX "跨境税率口径待确认" ["?"] {
+      sub:  "独立待确认项（不阻塞主链，无连线依赖）"
+      note: "待与财务确认跨境订单阶梯税率切点与四舍五入规则。"
+    }
   }
 
   group S2 "阶段 2：核心交易与支付清算" {
     N_ORD "订单核心服务" [微调] {
-      sub:  "状态机收敛 · 幂等落库 · 库存预占"
+      sub:  "状态机收敛 · 幂等落库 · 库存预占（下游对账见 T_RECON）"
       meta {
-        范围: "全渠道下单与改单流量"
+        范围: "全渠道下单与改单流量（前置风控 T_RISK）"
         写入: "orders / order_items 主表"
       }
-      code: ["OrderStateMachine.java", "OrderRepository.java"]
+      code: [
+        "core:order-service/src/OrderStateMachine.java:88-164",
+        "core:order-service/src/OrderRepository.java:24-60"
+      ]
       jira: [ARCH-102]
+      drilldown: @order_core_detail
       link: [@er_model#orders, @task_catalog#T_ORD]
     }
     choice payment_mode {
       option unified {
         N_PAY_UNIFIED "统一收单网关" [复用] {
           sub:  "复用现有渠道适配器，单笔主支付单事务简单"
-          code: ["PaymentGatewayService.java"]
+          code: ["core:payment-service/src/PaymentGatewayService.java:52-118"]
           link: [@er_model#payments, @task_catalog#T_PAY]
         }
         N_ORD ==> N_PAY_UNIFIED : "发起支付"
@@ -43,7 +51,10 @@ graph checkout_flow "订单履约核心架构演进" {
         N_PAY_SPLIT "多主体分账清算" [新开发] {
           sub:  "实时拆分平台佣金与商户货款，新增分账账本服务"
           risk: "需保证主订单与分账子单最终一致，对账失败须自动挂起提现。"
-          code: ["PaymentGatewayService.java", "SplitLedgerService.java"]
+          code: [
+            "core:payment-service/src/PaymentGatewayService.java:120-195",
+            "core@release/split-v2:ledger-service/src/SplitLedgerService.java#L18-L90"
+          ]
           jira: [ARCH-205]
           link: [@er_model#payments, @task_catalog#T_PAYS]
         }
@@ -114,5 +125,53 @@ graph checkout_flow "订单履约核心架构演进" {
     S2 { mode: row(gap: 44, align: stretch), width: full }
     S3 { mode: row(gap: 48, align: stretch), width: full }
     S4 { mode: row(gap: 32, align: stretch), width: full }
+  }
+}
+
+// ============================================================================
+// 订单核心服务内部子图（由 checkout_flow#N_ORD 通过 drilldown: @order_core_detail 下钻）
+// ============================================================================
+
+graph order_core_detail "订单核心服务内部执行流（子图）" {
+  direction: TB
+
+  group O1 "步骤 1：幂等受理与价格校验" {
+    O_IDEM "幂等键校验" [复用] {
+      sub: "按 request_id 查重，防重复下单"
+    }
+    O_PRICE "商品与优惠试算" [复用] {
+      sub: "锁定 SKU 快照、促销折扣与实付金额"
+    }
+    O_IDEM -> O_PRICE
+  }
+
+  group O2 "步骤 2：库存预占与状态机落库" {
+    O_INV "库存预占服务" [微调] {
+      sub: "按仓分片冻结可用库存并写预占流水"
+    }
+    O_TX "本地事务写单与状态机" [微调] {
+      shape: db
+      sub:   "写入 orders / order_items 与 Outbox 待发事件"
+      link:  [@er_model#orders]
+    }
+    O_INV ==> O_TX : "预占成功"
+  }
+
+  group O3 "步骤 3：异步投递支付与事件总线" {
+    O_OUTBOX "事务发件箱中继" [主链] {
+      shape: queue
+      sub:   "扫描 Outbox 投递 order.created 并触发支付通道"
+      link:  [@checkout_seq#ORD]
+    }
+  }
+
+  O_PRICE ==> O_INV : "校验通过"
+  O_TX    ==> O_OUTBOX
+
+  layout {
+    canvas { mode: col(gap: 40, align: center), max_width: 980 }
+    O1 { mode: row(gap: 36, align: stretch), width: full }
+    O2 { mode: row(gap: 36, align: stretch), width: full }
+    O3 { mode: row(gap: 24, align: stretch), width: full }
   }
 }

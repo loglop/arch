@@ -2,12 +2,13 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Tooltip } from '@base-ui/react/tooltip';
 import {
   ArrowCounterClockwise,
-  ArrowLeft,
+  ArrowSquareIn,
   ChatCircleDots,
   Check,
   CheckCircle,
   CircleNotch,
   Code,
+  Copy,
   Crosshair,
   DownloadSimple,
   FolderOpen,
@@ -38,36 +39,54 @@ import {
   isNodeDeprecated,
   resolveNode,
 } from '../lib/eval';
+import { copyText } from '../lib/api';
+import { formatTargetCopyId } from '../lib/copyId';
 import { computeNodeBacklinks, formatTableRowPreview } from '../lib/backlinks';
+import { resolveDrilldownLabel } from '../lib/drilldown';
 import { formatMessage, useI18n, type Locale } from '../lib/i18n';
 import { MediaRefPreview } from './InlineMedia';
+import { InlineRefText } from './InlineRefText';
+import { CodeAnchorList } from './CodeAnchorChip';
+import { normalizeCodeAnchors } from '../lib/codeAnchors';
 import { RefLinkChip } from './RefLinkChip';
 
-export type DrawerMode = 'comments' | 'inspect';
+export interface CommentsDrawerProps {
+  open: boolean;
+  onClose: () => void;
+  ir: WorkspaceIr;
+  comments: CommentEntry[];
+  selectedTarget: CommentTarget | null;
+  onLocateTarget: (target: CommentTarget) => void;
+  onInspectTarget: (target: CommentTarget) => void;
+  onUpdateCommentBody: (id: string, body: string) => Promise<boolean>;
+  onToggleCommentStatus: (id: string, nextStatus: 'open' | 'resolved') => Promise<void>;
+  onDeleteComment: (id: string) => Promise<void>;
+  browserStorageMode?: boolean;
+  onImportCommentsJson?: () => void;
+  onExportCommentsJson?: () => void;
+}
 
 interface InspectorDrawerProps {
   open: boolean;
-  mode: DrawerMode;
-  onChangeMode: (mode: DrawerMode) => void;
   onCloseDrawer: () => void;
   ir: WorkspaceIr;
   decisions: Record<string, DecisionValue>;
   comments: CommentEntry[];
   showResolved: boolean;
+  onToggleShowResolved?: () => void;
   selectedTarget: CommentTarget | null;
   submitting: boolean;
   onCloseSelection: () => void;
   onLocateTarget: (target: CommentTarget) => void;
-  onInspectTarget: (target: CommentTarget) => void;
   onAddComment: (target: CommentTarget, body: string) => Promise<void>;
   onUpdateCommentBody: (id: string, body: string) => Promise<boolean>;
   onToggleCommentStatus: (id: string, nextStatus: 'open' | 'resolved') => Promise<void>;
   onDeleteComment: (id: string) => Promise<void>;
   onJumpRef: (ref: RefTarget) => void;
+  onDrilldown?: (fromGraphId: string, fromNodeId: string, ref: RefTarget) => void;
   onOpenTableFilter: (filter: TableRefFilter) => void;
   onChangeDecision: (id: string, value: DecisionValue) => void;
   browserStorageMode?: boolean;
-  onImportCommentsJson?: () => void;
   onExportCommentsJson?: () => void;
 }
 
@@ -310,36 +329,24 @@ function sameTarget(a: CommentTarget, b: CommentTarget): boolean {
   }
 }
 
-export function InspectorDrawer({
+/** 独立全局评论抽屉，与元素详情抽屉解耦，宽屏支持并排停靠。 */
+export function CommentsDrawer({
   open,
-  mode,
-  onChangeMode,
-  onCloseDrawer,
+  onClose,
   ir,
-  decisions,
   comments,
-  showResolved,
   selectedTarget,
-  submitting,
-  onCloseSelection,
   onLocateTarget,
   onInspectTarget,
-  onAddComment,
   onUpdateCommentBody,
   onToggleCommentStatus,
   onDeleteComment,
-  onJumpRef,
-  onOpenTableFilter,
-  onChangeDecision,
   browserStorageMode = false,
   onImportCommentsJson,
   onExportCommentsJson,
-}: InspectorDrawerProps) {
+}: CommentsDrawerProps) {
   const { locale, t } = useI18n();
-  const [draft, setDraft] = useState('');
   const [commentFilter, setCommentFilter] = useState<'open' | 'resolved' | 'all'>('open');
-
-  const activeTarget = selectedTarget;
 
   const openCommentsCount = useMemo(
     () => comments.filter((c) => c.status === 'open').length,
@@ -359,6 +366,207 @@ export function InspectorDrawer({
           : comments;
     return [...list].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   }, [comments, commentFilter]);
+
+  if (!open) return null;
+
+  return (
+    <>
+      <div
+        onClick={onClose}
+        className="fixed inset-0 top-12 z-30 bg-slate-950/25 lg:hidden"
+        aria-hidden="true"
+      />
+      <aside
+        aria-label={t('inspector.drawerCommentsAria')}
+        className="fixed inset-y-0 top-12 right-0 z-40 flex w-[340px] max-w-[92vw] shrink-0 flex-col border-l border-slate-200 bg-white lg:static lg:inset-auto lg:z-auto"
+      >
+        <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-slate-200 px-3.5">
+          <div className="flex min-w-0 items-center gap-2">
+            <ChatCircleDots size={15} weight="fill" className="shrink-0 text-blue-600" aria-hidden="true" />
+            <span className="truncate text-[13px] font-semibold text-slate-900">
+              {t('inspector.titleAllComments')}
+            </span>
+            <span className="rounded-full bg-slate-100 px-1.5 py-0.2 text-[11px] font-medium text-slate-600 tabular-nums">
+              {comments.length}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label={t('inspector.collapseCommentsAria')}
+            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-slate-500 transition-colors duration-150 hover:bg-slate-100 hover:text-slate-900 cursor-pointer"
+          >
+            <X size={15} aria-hidden="true" />
+          </button>
+        </div>
+
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+          <div className="shrink-0 border-b border-slate-100 bg-slate-50/70 px-3.5 py-2">
+            <div
+              role="tablist"
+              aria-label={t('inspector.filterStatusAria')}
+              className="grid grid-cols-3 rounded-lg bg-slate-200/70 p-0.5 text-[12px] font-medium"
+            >
+              {(
+                [
+                  { id: 'open', label: t('inspector.filterOpen'), count: openCommentsCount },
+                  { id: 'resolved', label: t('inspector.filterResolved'), count: resolvedCommentsCount },
+                  { id: 'all', label: t('inspector.filterAll'), count: comments.length },
+                ] as const
+              ).map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={commentFilter === item.id}
+                  onClick={() => setCommentFilter(item.id)}
+                  className={[
+                    'inline-flex h-7 items-center justify-center gap-1 rounded-md transition-colors duration-150 cursor-pointer',
+                    commentFilter === item.id
+                      ? 'bg-white text-slate-900 shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900',
+                  ].join(' ')}
+                >
+                  <span>{item.label}</span>
+                  <span className="text-[11px] text-slate-400 tabular-nums">{item.count}</span>
+                </button>
+              ))}
+            </div>
+            {browserStorageMode && (onImportCommentsJson || onExportCommentsJson) && (
+              <div className="mt-2 space-y-2 rounded-lg border border-amber-200/80 bg-amber-50/70 px-2.5 py-2 text-[11px] text-amber-900">
+                <p className="leading-relaxed">{t('inspector.readonlyCommentsHint')}</p>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {onImportCommentsJson && (
+                    <button
+                      type="button"
+                      onClick={onImportCommentsJson}
+                      className="inline-flex h-6 items-center gap-1 rounded-md border border-amber-300 bg-white px-2 text-[11px] font-medium text-amber-900 transition-colors hover:bg-amber-100/70 cursor-pointer"
+                    >
+                      <FolderOpen size={12} aria-hidden="true" />
+                      <span>{t('inspector.loadCommentsJson')}</span>
+                    </button>
+                  )}
+                  {onExportCommentsJson && (
+                    <button
+                      type="button"
+                      onClick={onExportCommentsJson}
+                      className="inline-flex h-6 items-center gap-1 rounded-md border border-amber-300 bg-white px-2 text-[11px] font-medium text-amber-900 transition-colors hover:bg-amber-100/70 cursor-pointer"
+                    >
+                      <DownloadSimple size={12} aria-hidden="true" />
+                      <span>{t('inspector.exportCommentsJson')}</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="flex-1 overflow-y-auto p-3 space-y-2.5">
+            {filteredAllComments.length === 0 ? (
+              <div className="flex h-full flex-col items-center justify-center p-6 text-center text-[13px] text-slate-500">
+                <ChatCircleDots size={28} className="mb-2.5 text-slate-300" aria-hidden="true" />
+                <p className="font-medium text-slate-800">
+                  {commentFilter === 'open'
+                    ? t('inspector.emptyOpen')
+                    : commentFilter === 'resolved'
+                      ? t('inspector.emptyResolved')
+                      : t('inspector.emptyAll')}
+                </p>
+                <p className="mt-1.5 max-w-[26ch] leading-relaxed text-slate-500">
+                  {t('inspector.emptyHint')}
+                </p>
+              </div>
+            ) : (
+              filteredAllComments.map((c) => {
+                const info = describeCommentTarget(ir, c.target, locale);
+                const isFocused = Boolean(selectedTarget && sameTarget(c.target, selectedTarget));
+                return (
+                  <AllCommentCard
+                    key={c.id}
+                    entry={c}
+                    info={info}
+                    isFocused={isFocused}
+                    onLocate={() => onLocateTarget(c.target)}
+                    onInspect={() => onInspectTarget(c.target)}
+                    onEditBody={onUpdateCommentBody}
+                    onToggle={onToggleCommentStatus}
+                    onDelete={onDeleteComment}
+                  />
+                );
+              })
+            )}
+          </div>
+        </div>
+      </aside>
+    </>
+  );
+}
+
+/** 独立元素检视抽屉：展示选中节点/连线/分组/表行/文档块详情及其关联评论。 */
+export function InspectorDrawer({
+  open,
+  onCloseDrawer,
+  ir,
+  decisions,
+  comments,
+  showResolved,
+  onToggleShowResolved,
+  selectedTarget,
+  submitting,
+  onCloseSelection,
+  onLocateTarget,
+  onAddComment,
+  onUpdateCommentBody,
+  onToggleCommentStatus,
+  onDeleteComment,
+  onJumpRef,
+  onDrilldown,
+  onOpenTableFilter,
+  onChangeDecision,
+  browserStorageMode = false,
+  onExportCommentsJson,
+}: InspectorDrawerProps) {
+  const { locale, t } = useI18n();
+  const [draft, setDraft] = useState('');
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+
+  const activeTarget = selectedTarget;
+  const activeCopyId = activeTarget ? formatTargetCopyId(activeTarget, ir) : null;
+
+  useEffect(() => {
+    setCopiedId(null);
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+  }, [activeCopyId]);
+
+  useEffect(
+    () => () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    },
+    []
+  );
+
+  const handleCopyTargetId = async () => {
+    if (!activeCopyId) return;
+    try {
+      await copyText(activeCopyId);
+      setCopiedId(activeCopyId);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopiedId(null);
+        copyTimerRef.current = null;
+      }, 1500);
+    } catch {
+      // 剪贴板不可用时静默降级，不中断详情区交互
+    }
+  };
 
   const selectedNode = useMemo(() => {
     if (!activeTarget || activeTarget.kind !== 'node') return null;
@@ -389,6 +597,7 @@ export function InspectorDrawer({
         subtitle: tb.title,
         fields: tb.columns.map((col, i) => ({ label: col, value: row.cells[i] ?? '-' })),
         note: null as string | null,
+        codeRefs: normalizeCodeAnchors(row.codeRefs, row.code, ir.meta),
         links: row.refs,
       };
     }
@@ -499,6 +708,7 @@ export function InspectorDrawer({
               fields: [] as { label: string; value: string }[],
               note: bar.note ?? null,
               risk: bar.risk ?? null,
+              codeRefs: normalizeCodeAnchors(bar.codeRefs, bar.code, ir.meta),
               links: bar.links,
             };
           }
@@ -524,9 +734,10 @@ export function InspectorDrawer({
             subtitle: t('inspector.entitySubtitle', { count: ent.fields.length }),
             fields: ent.fields.map((f) => ({
               label: f.name,
-              value: `${f.fieldType}${f.tags.length > 0 ? ` [${f.tags.join(', ')}]` : ''}`,
+              value: `${f.fieldType}${f.tags.length > 0 ? ` [${f.tags.join(', ')}]` : ''}${f.note ? ` — ${f.note}` : ''}`,
             })),
             note: ent.note ?? null,
+            codeRefs: normalizeCodeAnchors(ent.codeRefs, ent.code, ir.meta),
             links: [] as RefTarget[],
           };
         }
@@ -541,6 +752,7 @@ export function InspectorDrawer({
             subtitle: t('inspector.participantSubtitle', { id: p.id }),
             fields: [] as { label: string; value: string }[],
             note: null,
+            codeRefs: normalizeCodeAnchors(p.codeRefs, p.code, ir.meta),
             links: p.links,
           };
         }
@@ -551,6 +763,7 @@ export function InspectorDrawer({
             subtitle: t('inspector.messageSubtitle', { from: st.from, to: st.to }),
             fields: [] as { label: string; value: string }[],
             note: st.note ?? null,
+            codeRefs: normalizeCodeAnchors(st.codeRefs, st.code, ir.meta),
             links: [] as RefTarget[],
           };
         }
@@ -568,11 +781,46 @@ export function InspectorDrawer({
     return null;
   }, [activeTarget, selectedNode, ir, t]);
 
-  const targetComments = useMemo(() => {
-    if (!activeTarget) return [];
-    return comments.filter(
-      (c) => sameTarget(c.target, activeTarget) && (showResolved || c.status === 'open')
-    );
+  const activePreferredDiagrams = useMemo(() => {
+    const set = new Set<string>();
+    if (selectedNode) {
+      for (const lk of selectedNode.links) set.add(lk.diagram);
+    } else if (selectedExtra) {
+      for (const lk of selectedExtra.links) set.add(lk.diagram);
+    }
+    return set;
+  }, [selectedNode, selectedExtra]);
+
+  const activeInlineCurrentTarget = useMemo(() => {
+    if (!activeTarget) return undefined;
+    if (activeTarget.kind === 'node') {
+      return { diagram: activeTarget.diagram, element: activeTarget.id };
+    }
+    if (activeTarget.kind === 'table_row') {
+      return { diagram: activeTarget.table, element: activeTarget.rowId };
+    }
+    return undefined;
+  }, [activeTarget]);
+
+  const { targetComments, targetOpenCount, targetResolvedCount } = useMemo(() => {
+    if (!activeTarget) {
+      return { targetComments: [] as CommentEntry[], targetOpenCount: 0, targetResolvedCount: 0 };
+    }
+    const openList: CommentEntry[] = [];
+    const resolvedList: CommentEntry[] = [];
+    for (const c of comments) {
+      if (!sameTarget(c.target, activeTarget)) continue;
+      if (c.status === 'open') {
+        openList.push(c);
+      } else {
+        resolvedList.push(c);
+      }
+    }
+    return {
+      targetComments: showResolved ? [...openList, ...resolvedList] : openList,
+      targetOpenCount: openList.length,
+      targetResolvedCount: resolvedList.length,
+    };
   }, [comments, activeTarget, showResolved]);
 
   if (!open) return null;
@@ -592,45 +840,20 @@ export function InspectorDrawer({
         aria-hidden="true"
       />
       <aside
-        aria-label={mode === 'comments' ? t('inspector.drawerCommentsAria') : t('inspector.drawerInspectAria')}
-        className="fixed inset-y-0 top-12 right-0 z-40 flex w-[360px] max-w-[92vw] shrink-0 flex-col border-l border-slate-200 bg-white lg:static lg:inset-auto lg:z-auto"
+        aria-label={t('inspector.drawerInspectAria')}
+        className="fixed inset-y-0 top-12 right-0 z-40 flex w-[340px] max-w-[92vw] shrink-0 flex-col border-l border-slate-200 bg-white lg:static lg:inset-auto lg:z-auto"
       >
-        {/* Clean Mode-Aware Header */}
         <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-slate-200 px-3.5">
-          {mode === 'comments' ? (
-            <div className="flex min-w-0 items-center gap-2">
-              <ChatCircleDots size={15} weight="fill" className="shrink-0 text-blue-600" aria-hidden="true" />
-              <span className="truncate text-[13px] font-semibold text-slate-900">
-                {t('inspector.titleAllComments')}
-              </span>
-              <span className="rounded-full bg-slate-100 px-1.5 py-0.2 text-[11px] font-medium text-slate-600 tabular-nums">
-                {comments.length}
-              </span>
-            </div>
-          ) : (
-            <div className="flex min-w-0 items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => onChangeMode('comments')}
-                className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[12px] font-medium text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 cursor-pointer"
-              >
-                <ArrowLeft size={13} aria-hidden="true" />
-                <span>{t('inspector.titleAllComments')}</span>
-              </button>
-              <span className="text-slate-300">/</span>
-              <span className="truncate text-[13px] font-semibold text-slate-900">
-                {t('inspector.titleInspect')}
-              </span>
-            </div>
-          )}
+          <div className="flex min-w-0 items-center gap-2">
+            <Info size={15} weight="fill" className="shrink-0 text-blue-600" aria-hidden="true" />
+            <span className="truncate text-[13px] font-semibold text-slate-900">
+              {t('inspector.titleInspect')}
+            </span>
+          </div>
           <button
             type="button"
             onClick={onCloseDrawer}
-            aria-label={
-              mode === 'comments'
-                ? t('inspector.collapseCommentsAria')
-                : t('inspector.collapseInspectAria')
-            }
+            aria-label={t('inspector.collapseInspectAria')}
             className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-slate-500 transition-colors duration-150 hover:bg-slate-100 hover:text-slate-900 cursor-pointer"
           >
             <X size={15} aria-hidden="true" />
@@ -638,107 +861,7 @@ export function InspectorDrawer({
         </div>
 
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-          {mode === 'comments' ? (
-            <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-              {/* Status Filter Bar */}
-              <div className="shrink-0 border-b border-slate-100 bg-slate-50/70 px-3.5 py-2">
-                <div
-                  role="tablist"
-                  aria-label={t('inspector.filterStatusAria')}
-                  className="grid grid-cols-3 rounded-lg bg-slate-200/70 p-0.5 text-[12px] font-medium"
-                >
-                  {(
-                    [
-                      { id: 'open', label: t('inspector.filterOpen'), count: openCommentsCount },
-                      { id: 'resolved', label: t('inspector.filterResolved'), count: resolvedCommentsCount },
-                      { id: 'all', label: t('inspector.filterAll'), count: comments.length },
-                    ] as const
-                  ).map((item) => (
-                    <button
-                      key={item.id}
-                      type="button"
-                      role="tab"
-                      aria-selected={commentFilter === item.id}
-                      onClick={() => setCommentFilter(item.id)}
-                      className={[
-                        'inline-flex h-7 items-center justify-center gap-1 rounded-md transition-colors duration-150 cursor-pointer',
-                        commentFilter === item.id
-                          ? 'bg-white text-slate-900 shadow-2xs'
-                          : 'text-slate-600 hover:text-slate-900',
-                      ].join(' ')}
-                    >
-                      <span>{item.label}</span>
-                      <span className="text-[11px] text-slate-400 tabular-nums">{item.count}</span>
-                    </button>
-                  ))}
-                </div>
-                {browserStorageMode && (onImportCommentsJson || onExportCommentsJson) && (
-                  <div className="mt-2 space-y-2 rounded-lg border border-amber-200/80 bg-amber-50/70 px-2.5 py-2 text-[11px] text-amber-900">
-                    <p className="leading-relaxed">{t('inspector.readonlyCommentsHint')}</p>
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {onImportCommentsJson && (
-                        <button
-                          type="button"
-                          onClick={onImportCommentsJson}
-                          className="inline-flex h-6 items-center gap-1 rounded-md border border-amber-300 bg-white px-2 text-[11px] font-medium text-amber-900 transition-colors hover:bg-amber-100/70 cursor-pointer"
-                        >
-                          <FolderOpen size={12} aria-hidden="true" />
-                          <span>{t('inspector.loadCommentsJson')}</span>
-                        </button>
-                      )}
-                      {onExportCommentsJson && (
-                        <button
-                          type="button"
-                          onClick={onExportCommentsJson}
-                          className="inline-flex h-6 items-center gap-1 rounded-md border border-amber-300 bg-white px-2 text-[11px] font-medium text-amber-900 transition-colors hover:bg-amber-100/70 cursor-pointer"
-                        >
-                          <DownloadSimple size={12} aria-hidden="true" />
-                          <span>{t('inspector.exportCommentsJson')}</span>
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              {/* All Comments List */}
-              <div className="flex-1 overflow-y-auto p-3 space-y-2.5">
-                {filteredAllComments.length === 0 ? (
-                  <div className="flex h-full flex-col items-center justify-center p-6 text-center text-[13px] text-slate-500">
-                    <ChatCircleDots size={28} className="mb-2.5 text-slate-300" aria-hidden="true" />
-                    <p className="font-medium text-slate-800">
-                      {commentFilter === 'open'
-                        ? t('inspector.emptyOpen')
-                        : commentFilter === 'resolved'
-                          ? t('inspector.emptyResolved')
-                          : t('inspector.emptyAll')}
-                    </p>
-                    <p className="mt-1.5 max-w-[26ch] leading-relaxed text-slate-500">
-                      {t('inspector.emptyHint')}
-                    </p>
-                  </div>
-                ) : (
-                  filteredAllComments.map((c) => {
-                    const info = describeCommentTarget(ir, c.target, locale);
-                    const isFocused = Boolean(selectedTarget && sameTarget(c.target, selectedTarget));
-                    return (
-                      <AllCommentCard
-                        key={c.id}
-                        entry={c}
-                        info={info}
-                        isFocused={isFocused}
-                        onLocate={() => onLocateTarget(c.target)}
-                        onInspect={() => onInspectTarget(c.target)}
-                        onEditBody={onUpdateCommentBody}
-                        onToggle={onToggleCommentStatus}
-                        onDelete={onDeleteComment}
-                      />
-                    );
-                  })
-                )}
-              </div>
-            </div>
-          ) : !activeTarget ? (
+          {!activeTarget ? (
               <div className="flex flex-1 flex-col items-center justify-center p-6 text-center text-[13px] text-slate-500">
                 <ChatCircleDots size={28} className="mb-2.5 text-slate-300" aria-hidden="true" />
                 <p className="font-medium text-slate-800">{t('inspector.selectPromptTitle')}</p>
@@ -755,6 +878,40 @@ export function InspectorDrawer({
                     <span className="truncate font-mono text-[12px] font-medium text-slate-700">
                       {targetLabel(activeTarget, locale)}
                     </span>
+                    {activeCopyId && (
+                      <Tooltip.Root>
+                        <Tooltip.Trigger
+                          render={
+                            <button
+                              type="button"
+                              onClick={handleCopyTargetId}
+                              aria-label={t('inspector.copyIdAria', { id: activeCopyId })}
+                              className={[
+                                'inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md transition-colors duration-150 cursor-pointer',
+                                copiedId === activeCopyId
+                                  ? 'bg-emerald-50 text-emerald-600'
+                                  : 'text-slate-400 hover:bg-slate-200/70 hover:text-slate-700',
+                              ].join(' ')}
+                            >
+                              {copiedId === activeCopyId ? (
+                                <Check size={13} weight="bold" aria-hidden="true" />
+                              ) : (
+                                <Copy size={13} aria-hidden="true" />
+                              )}
+                            </button>
+                          }
+                        />
+                        <Tooltip.Portal>
+                          <Tooltip.Positioner sideOffset={6} className="z-50">
+                            <Tooltip.Popup className="rounded-lg bg-slate-900 px-2.5 py-1 text-[11.5px] font-medium text-white shadow-md">
+                              {copiedId === activeCopyId
+                                ? t('inspector.copiedIdTooltip', { id: activeCopyId })
+                                : t('inspector.copyIdTooltip', { id: activeCopyId })}
+                            </Tooltip.Popup>
+                          </Tooltip.Positioner>
+                        </Tooltip.Portal>
+                      </Tooltip.Root>
+                    )}
                   </div>
                   <div className="flex shrink-0 items-center gap-2">
                     <button
@@ -785,7 +942,14 @@ export function InspectorDrawer({
                         </h3>
                         {selectedNode.sub && (
                           <p className="mt-1 text-[13px] leading-relaxed text-slate-600">
-                            {selectedNode.sub}
+                            <InlineRefText
+                              text={selectedNode.sub}
+                              ir={ir}
+                              decisions={decisions}
+                              onJumpRef={onJumpRef}
+                              preferredDiagrams={activePreferredDiagrams}
+                              currentTarget={activeInlineCurrentTarget}
+                            />
                           </p>
                         )}
                       </div>
@@ -852,7 +1016,16 @@ export function InspectorDrawer({
                               <dt className="mt-0.5 shrink-0 rounded bg-white px-1.5 py-0.5 text-[11px] font-semibold leading-none text-slate-600 ring-1 ring-inset ring-slate-200">
                                 {item.key}
                               </dt>
-                              <dd className="min-w-0 flex-1 text-slate-800 break-words">{item.value}</dd>
+                              <dd className="min-w-0 flex-1 text-slate-800 break-words">
+                                <InlineRefText
+                                  text={item.value}
+                                  ir={ir}
+                                  decisions={decisions}
+                                  onJumpRef={onJumpRef}
+                                  preferredDiagrams={activePreferredDiagrams}
+                                  currentTarget={activeInlineCurrentTarget}
+                                />
+                              </dd>
                             </div>
                           ))}
                         </dl>
@@ -863,7 +1036,14 @@ export function InspectorDrawer({
                           <div className="mb-0.5 text-[12px] font-medium text-slate-500">
                             {t('inspector.sectionNote')}
                           </div>
-                          {selectedNode.note}
+                          <InlineRefText
+                            text={selectedNode.note}
+                            ir={ir}
+                            decisions={decisions}
+                            onJumpRef={onJumpRef}
+                            preferredDiagrams={activePreferredDiagrams}
+                            currentTarget={activeInlineCurrentTarget}
+                          />
                         </div>
                       )}
 
@@ -873,26 +1053,30 @@ export function InspectorDrawer({
                             <Warning size={14} weight="fill" aria-hidden="true" />
                             {t('inspector.sectionRisk')}
                           </div>
-                          {selectedNode.risk}
+                          <InlineRefText
+                            text={selectedNode.risk}
+                            ir={ir}
+                            decisions={decisions}
+                            onJumpRef={onJumpRef}
+                            preferredDiagrams={activePreferredDiagrams}
+                            currentTarget={activeInlineCurrentTarget}
+                          />
                         </div>
                       )}
 
-                      {selectedNode.code.length > 0 && (
+                      {(selectedNode.code.length > 0 || (selectedNode.codeRefs?.length ?? 0) > 0) && (
                         <div>
                           <div className="mb-1.5 flex items-center gap-1 text-[12px] font-medium text-slate-500">
                             <Code size={14} aria-hidden="true" />
                             {t('inspector.sectionCode')}
                           </div>
-                          <div className="space-y-1">
-                            {selectedNode.code.map((c) => (
-                              <div
-                                key={c}
-                                className="rounded-md bg-slate-100/90 px-2.5 py-1.5 font-mono text-[12px] text-slate-800 break-all"
-                              >
-                                {c}
-                              </div>
-                            ))}
-                          </div>
+                          <CodeAnchorList
+                            anchors={normalizeCodeAnchors(
+                              selectedNode.codeRefs,
+                              selectedNode.code,
+                              ir.meta
+                            )}
+                          />
                         </div>
                       )}
 
@@ -903,6 +1087,44 @@ export function InspectorDrawer({
                           ))}
                         </div>
                       )}
+
+                      {selectedNode.drilldown && activeTarget?.kind === 'node' && (() => {
+                        const ddRef = selectedNode.drilldown;
+                        const meta = resolveDrilldownLabel(ir, ddRef);
+                        return (
+                          <div>
+                            <div className="mb-1.5 text-[12px] font-medium text-slate-500">
+                              {t('inspector.sectionDrilldown')}
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (onDrilldown) {
+                                  onDrilldown(activeTarget.diagram, selectedNode.id, ddRef);
+                                } else {
+                                  onJumpRef(ddRef);
+                                }
+                              }}
+                              className="flex w-full items-center justify-between gap-2 rounded-lg border border-blue-200/90 bg-blue-50/70 px-3 py-2 text-left transition-colors hover:border-blue-300 hover:bg-blue-100/80 cursor-pointer"
+                            >
+                              <span className="flex min-w-0 items-center gap-2">
+                                <ArrowSquareIn size={16} weight="bold" className="shrink-0 text-blue-600" aria-hidden="true" />
+                                <span className="min-w-0">
+                                  <span className="block truncate text-[12.5px] font-semibold text-blue-950">
+                                    {meta?.title ?? ddRef.diagram}
+                                  </span>
+                                  <span className="block font-mono text-[10.5px] text-blue-700/80">
+                                    @{ddRef.diagram}{ddRef.element ? `#${ddRef.element}` : ''}
+                                  </span>
+                                </span>
+                              </span>
+                              <span className="shrink-0 rounded-md bg-blue-600 px-2 py-0.5 text-[11px] font-semibold text-white">
+                                {t('inspector.openDrilldown')}
+                              </span>
+                            </button>
+                          </div>
+                        );
+                      })()}
 
                       {selectedNode.links.length > 0 && (
                         <div>
@@ -1008,7 +1230,14 @@ export function InspectorDrawer({
 
                       {selectedExtra.note && (
                         <div className="border-l-2 border-slate-300 pl-3 text-[13px] leading-relaxed text-slate-700 whitespace-pre-line">
-                          {selectedExtra.note}
+                          <InlineRefText
+                            text={selectedExtra.note}
+                            ir={ir}
+                            decisions={decisions}
+                            onJumpRef={onJumpRef}
+                            preferredDiagrams={activePreferredDiagrams}
+                            currentTarget={activeInlineCurrentTarget}
+                          />
                         </div>
                       )}
 
@@ -1018,16 +1247,44 @@ export function InspectorDrawer({
                             <Warning size={14} weight="fill" aria-hidden="true" />
                             {t('inspector.sectionTimelineRisk')}
                           </div>
-                          {selectedExtra.risk}
+                          <InlineRefText
+                            text={selectedExtra.risk}
+                            ir={ir}
+                            decisions={decisions}
+                            onJumpRef={onJumpRef}
+                            preferredDiagrams={activePreferredDiagrams}
+                            currentTarget={activeInlineCurrentTarget}
+                          />
                         </div>
                       )}
+
+                      {'codeRefs' in selectedExtra &&
+                        selectedExtra.codeRefs &&
+                        selectedExtra.codeRefs.length > 0 && (
+                          <div>
+                            <div className="mb-1.5 flex items-center gap-1 text-[12px] font-medium text-slate-500">
+                              <Code size={14} aria-hidden="true" />
+                              {t('inspector.sectionCode')}
+                            </div>
+                            <CodeAnchorList anchors={selectedExtra.codeRefs} />
+                          </div>
+                        )}
 
                       {selectedExtra.fields.length > 0 && (
                         <dl className="divide-y divide-slate-100 border-t border-slate-100">
                           {selectedExtra.fields.map((f) => (
                             <div key={f.label} className="py-1.5 text-[12px]">
                               <dt className="font-medium text-slate-500">{f.label}</dt>
-                              <dd className="mt-0.5 text-slate-800 break-words">{f.value}</dd>
+                              <dd className="mt-0.5 text-slate-800 break-words">
+                                <InlineRefText
+                                  text={f.value}
+                                  ir={ir}
+                                  decisions={decisions}
+                                  onJumpRef={onJumpRef}
+                                  preferredDiagrams={activePreferredDiagrams}
+                                  currentTarget={activeInlineCurrentTarget}
+                                />
+                              </dd>
                             </div>
                           ))}
                         </dl>
@@ -1057,8 +1314,39 @@ export function InspectorDrawer({
 
                   {/* Comments for active target */}
                   <div className="px-4 py-3.5">
-                    <div className="mb-2.5 text-[12px] font-semibold text-slate-500">
-                      {t('inspector.relatedComments', { count: targetComments.length })}
+                    <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-[12px] font-semibold text-slate-500">
+                          {t('inspector.relatedComments', { count: targetComments.length })}
+                        </span>
+                        {showResolved && targetResolvedCount > 0 && (
+                          <span className="rounded-full border border-emerald-200 bg-emerald-50 px-1.5 py-0.2 text-[10.5px] font-medium text-emerald-700 tabular-nums">
+                            {t('inspector.relatedCommentsBreakdown', {
+                              open: targetOpenCount,
+                              resolved: targetResolvedCount,
+                            })}
+                          </span>
+                        )}
+                      </div>
+                      {targetResolvedCount > 0 && onToggleShowResolved && (
+                        <button
+                          type="button"
+                          onClick={onToggleShowResolved}
+                          className={[
+                            'inline-flex h-6 items-center gap-1 rounded-full border px-2 text-[11px] font-medium transition-colors duration-150 cursor-pointer',
+                            showResolved
+                              ? 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+                              : 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100',
+                          ].join(' ')}
+                        >
+                          <CheckCircle size={12} weight="fill" className="text-emerald-600" aria-hidden="true" />
+                          <span>
+                            {showResolved
+                              ? t('inspector.hideResolved')
+                              : t('inspector.showHiddenResolved', { count: targetResolvedCount })}
+                          </span>
+                        </button>
+                      )}
                     </div>
                     {targetComments.length === 0 ? (
                       <p className="text-[12px] text-slate-400">{t('inspector.noTargetComments')}</p>
@@ -1316,7 +1604,15 @@ function CommentRow({
   };
 
   return (
-    <div className={['py-3 text-[13px]', isOpen || editing ? 'opacity-100' : 'opacity-65'].join(' ')}>
+    <div className={['py-3 text-[13px]', isOpen || editing ? 'opacity-100' : 'opacity-80'].join(' ')}>
+      {!isOpen && (
+        <div className="mb-1.5">
+          <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[10.5px] font-medium text-emerald-700">
+            <CheckCircle size={11} weight="fill" className="text-emerald-600" aria-hidden="true" />
+            {t('inspector.resolvedBadge')}
+          </span>
+        </div>
+      )}
       <EditableCommentBody
         body={entry.body}
         editing={editing}

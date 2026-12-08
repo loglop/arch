@@ -710,6 +710,17 @@ fn draw_node_card(svg: &mut String, ir: &WorkspaceIr, node: &NodeIr, r: Rect) {
         .map(|b| badge_palette(ir, b))
         .unwrap_or_else(|| badge_palette(ir, ""));
 
+    if node.drilldown.is_some() {
+        svg.push_str(&format!(
+            r##"<rect x="{bx:.1}" y="{by:.1}" width="{w:.1}" height="{h:.1}" rx="9" fill="#EFF6FF" stroke="#93C5FD" stroke-width="1.1" />
+"##,
+            bx = r.x + 4.5,
+            by = r.y + 4.5,
+            w = r.w,
+            h = r.h,
+        ));
+    }
+
     svg.push_str(&format!(
         r##"<rect x="{x:.1}" y="{y:.1}" width="{w:.1}" height="{h:.1}" rx="9" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.2" />
 <rect x="{x:.1}" y="{y:.1}" width="4" height="{h:.1}" rx="2" fill="{accent}" />
@@ -721,10 +732,27 @@ fn draw_node_card(svg: &mut String, ir: &WorkspaceIr, node: &NodeIr, r: Rect) {
         accent = pal.accent,
     ));
 
-    // Shape indicator (db / queue)
+    // Shape indicator (db / queue) & drilldown badge
     let mut title_max_w = r.w - 26.0;
+    let mut right_cursor = r.x + r.w - 10.0;
+    if node.drilldown.is_some() {
+        let bx = right_cursor - 18.0;
+        let by = r.y + 9.0;
+        right_cursor = bx - 4.0;
+        title_max_w -= 24.0;
+        svg.push_str(&format!(
+            r##"<rect x="{bx:.1}" y="{by:.1}" width="18" height="16" rx="4" fill="#EFF6FF" stroke="#60A5FA" stroke-width="1" />
+<rect x="{r1x:.1}" y="{r1y:.1}" width="8" height="6" rx="1.2" fill="none" stroke="#2563EB" stroke-width="1.1" />
+<rect x="{r2x:.1}" y="{r2y:.1}" width="8" height="6" rx="1.2" fill="#FFFFFF" stroke="#2563EB" stroke-width="1.1" />
+"##,
+            r1x = bx + 6.5,
+            r1y = by + 3.0,
+            r2x = bx + 3.5,
+            r2y = by + 6.5,
+        ));
+    }
     if let Some(shape) = node.shape.as_deref() {
-        let sx = r.x + r.w - 24.0;
+        let sx = right_cursor - 14.0;
         let sy = r.y + 10.0;
         match shape {
             "db" => {

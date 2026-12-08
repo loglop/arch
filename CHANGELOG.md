@@ -5,6 +5,18 @@ All notable changes to **Arch** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.1] - 2026-12-08
+
+### Added
+- **Precision Code Anchors & GitHub / Enterprise GHE Mapping across All Views**: Added workspace-level `git_host` (defaults to `https://github.com`) and `repo <alias>` declarations (supporting shorthand `owner/repo`, explicit `{ url, ref, root }` blocks, and default single-repo mapping). Added structured `code: [...]` support across `graph` nodes, `sequence` participants & messages, `er` entities, `timeline` bars, `board` items, and `table` row tails (`@code(...)`), plus inline `@code(...)` chips anywhere in `doc` blocks, table cells, and element notes. Supports single lines and line ranges (`:10-42`, `#L10-L42`), per-anchor `@ref` overrides, static `arch check` validation, clickable Markdown/HTML export links, and controlled `open_external` IPC in native Desktop WebView.
+- **Native Node Subgraph Drill-down & Diagnostics Viewer**: Added `drilldown` / `subgraph` declarations on graph nodes with stacked-card visual cues, in-tab breadcrumb drill-down navigation, collapsible sidebar hierarchy, cycle/missing-target validation, and an interactive diagnostics panel.
+- **Decoupled Review Drawers, Context Menus & Unified Copy IDs**: Split Comments and Element Inspector into independent drawers, added right-click context menus across canvases/tables/docs with unified `arch:<kind>:<id>` copyable locators, inline code/ID hover preview & jump, a consolidated node links popover, and a canvas toggle for resolved comments with open/resolved dual badges.
+- **Adaptive Studio Favicon**: Added a light/dark adaptive SVG brand favicon (`ui/public/favicon.svg`) wired into `ui/index.html` for Browser WASM (`arch.loglop.app`), HTTP Server, and self-hosted static bundles.
+
+### Changed
+- **Graph Grid & `?` Corner Badge Polish**: Stretched grid rows to uniform heights (and single-column widths) for straight snake edges, enabled measured graph height reflow, and rendered `["?"]` as a filled circular corner icon on nodes.
+- **Self-Contained CLI Help & Showcase**: Added `arch dsl code`, updated `arch dsl workspace`/`graph`/`table` and `skills/arch/SKILL.md`, and expanded `examples/order-platform-showcase/` with GitHub/GHE code anchor examples across all views.
+
 ## [0.2.0] - 2026-12-07
 
 ### Added

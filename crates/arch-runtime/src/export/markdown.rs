@@ -85,7 +85,22 @@ fn is_ident_char(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_' || b == b'-'
 }
 
-/// Rewrite inline `@diagram#element` and `@diagram` references in prose into standard Markdown links.
+fn format_code_anchors_md(code_refs: &[arch_ir::CodeAnchorIr], raw_code: &[String]) -> String {
+    if !code_refs.is_empty() {
+        return code_refs
+            .iter()
+            .map(|a| escape_cell(&arch_ir::format_code_anchor_markdown(a)))
+            .collect::<Vec<_>>()
+            .join(", ");
+    }
+    raw_code
+        .iter()
+        .map(|c| format!("`{}`", escape_cell(c)))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Rewrite inline `@diagram#element`, `@diagram`, and `@code(...)` references in prose into standard Markdown links.
 pub(crate) fn rewrite_inline_refs(
     ctx: &MarkdownContext<'_>,
     text: &str,
@@ -106,7 +121,11 @@ pub(crate) fn rewrite_inline_refs(
                 }
                 if d_end > d_start {
                     let diag = &text[d_start..d_end];
-                    if let Some(route) = ctx.routes.get(diag) {
+                    let is_inline_macro =
+                        d_end < bytes.len() && bytes[d_end] == b'(' && matches!(diag, "code" | "img" | "audio");
+                    if !is_inline_macro
+                        && let Some(route) = ctx.routes.get(diag)
+                    {
                         let mut next_i = d_end;
                         let mut elem: Option<&str> = None;
                         if d_end < bytes.len() && bytes[d_end] == b'#' {
@@ -141,7 +160,7 @@ pub(crate) fn rewrite_inline_refs(
         out.push(ch);
         i += ch.len_utf8();
     }
-    out
+    arch_ir::rewrite_inline_code_refs_markdown(&out, &ctx.ir.meta)
 }
 
 fn comment_diagram_id(target: &CommentTarget) -> Option<&str> {
@@ -420,6 +439,31 @@ pub(crate) fn render_graph_md(ctx: &MarkdownContext<'_>, g: &GraphIr, from_file:
     let mut md = String::new();
     md.push_str(&format!("# {}\n\n", g.title));
 
+    let parent_refs: Vec<RefTarget> = ctx
+        .ir
+        .graphs
+        .iter()
+        .flat_map(|pg| {
+            pg.nodes.iter().filter_map(move |n| {
+                let dd = n.drilldown.as_ref()?;
+                if dd.diagram == g.id {
+                    Some(RefTarget {
+                        diagram: pg.id.clone(),
+                        element: Some(n.id.clone()),
+                    })
+                } else {
+                    None
+                }
+            })
+        })
+        .collect();
+    if !parent_refs.is_empty() {
+        md.push_str(&format!(
+            "> **所属上级节点**：{}\n\n",
+            format_refs_list(ctx, &parent_refs, from_file)
+        ));
+    }
+
     if ctx.rendered_svgs.contains(&g.id) {
         let svg_rel = relative_path(from_file, &format!("{DIR_ASSETS}/{}.svg", g.id));
         md.push_str(&format!("![{}]({})\n\n", g.title, svg_rel));
@@ -575,13 +619,14 @@ fn append_node_table(
         };
 
         let mut extra_parts: Vec<String> = Vec::new();
-        if !n.code.is_empty() {
-            let codes = n
-                .code
-                .iter()
-                .map(|c| format!("`{}`", escape_cell(c)))
-                .collect::<Vec<_>>()
-                .join(", ");
+        if let Some(dd) = &n.drilldown {
+            extra_parts.push(format!(
+                "子图: {}",
+                format_refs_list(ctx, std::slice::from_ref(dd), from_file)
+            ));
+        }
+        if !n.code.is_empty() || !n.code_refs.is_empty() {
+            let codes = format_code_anchors_md(&n.code_refs, &n.code);
             extra_parts.push(format!("代码: {codes}"));
         }
         if !n.jira.is_empty() {
@@ -677,6 +722,12 @@ pub(crate) fn render_timeline_md(
                     escape_cell(&rewrite_inline_refs(ctx, r, from_file))
                 ));
             }
+            if !b.code.is_empty() || !b.code_refs.is_empty() {
+                note_parts.push(format!(
+                    "**代码**：{}",
+                    format_code_anchors_md(&b.code_refs, &b.code)
+                ));
+            }
             let note = if note_parts.is_empty() {
                 "-".into()
             } else {
@@ -757,6 +808,12 @@ pub(crate) fn render_er_md(ctx: &MarkdownContext<'_>, er: &ErIr, from_file: &str
             meta_parts.push(format!(
                 "**说明**：{}",
                 rewrite_inline_refs(ctx, note.trim(), from_file)
+            ));
+        }
+        if !ent.code.is_empty() || !ent.code_refs.is_empty() {
+            meta_parts.push(format!(
+                "**代码**：{}",
+                format_code_anchors_md(&ent.code_refs, &ent.code)
             ));
         }
         if !meta_parts.is_empty() {
@@ -856,12 +913,27 @@ pub(crate) fn render_sequence_md(
         md.push_str("| ID | 名称 | 标签 | 关联 |\n");
         md.push_str("| :--- | :--- | :--- | :--- |\n");
         for p in &seq.participants {
+            let mut rel_parts: Vec<String> = Vec::new();
+            if !p.links.is_empty() {
+                rel_parts.push(format_refs_list(ctx, &p.links, from_file));
+            }
+            if !p.code.is_empty() || !p.code_refs.is_empty() {
+                rel_parts.push(format!(
+                    "代码: {}",
+                    format_code_anchors_md(&p.code_refs, &p.code)
+                ));
+            }
+            let rel_cell = if rel_parts.is_empty() {
+                "-".into()
+            } else {
+                rel_parts.join("；")
+            };
             md.push_str(&format!(
                 "| `{}` | **{}** | {} | {} |\n",
                 escape_cell(&p.id),
                 escape_cell(&p.title),
                 format_badges(&p.badges),
-                format_refs_list(ctx, &p.links, from_file),
+                rel_cell,
             ));
         }
         md.push('\n');
@@ -890,6 +962,8 @@ pub(crate) fn render_sequence_md(
                     arrow,
                     label,
                     note,
+                    code,
+                    code_refs,
                     ..
                 } => {
                     let from_str = p_titles
@@ -910,6 +984,12 @@ pub(crate) fn render_sequence_md(
                         text.push_str(&format!(
                             "（{}）",
                             escape_cell(&rewrite_inline_refs(ctx, n, from_file))
+                        ));
+                    }
+                    if !code.is_empty() || !code_refs.is_empty() {
+                        text.push_str(&format!(
+                            " · 代码: {}",
+                            format_code_anchors_md(code_refs, code)
                         ));
                     }
                     md.push_str(&format!(
@@ -958,9 +1038,15 @@ pub(crate) fn render_table_md(
         .filter(|r| r.when.as_ref().is_none_or(|w| w.evaluate(ctx.decisions)))
         .collect();
     let has_refs = active_rows.iter().any(|r| !r.refs.is_empty());
+    let has_code = active_rows
+        .iter()
+        .any(|r| !r.code.is_empty() || !r.code_refs.is_empty());
 
     if !tb.columns.is_empty() {
         let mut headers: Vec<String> = tb.columns.iter().map(|c| escape_cell(c)).collect();
+        if has_code {
+            headers.push("代码".into());
+        }
         if has_refs {
             headers.push("关联".into());
         }
@@ -977,6 +1063,13 @@ pub(crate) fn render_table_md(
                 .collect();
             while cells.len() < tb.columns.len() {
                 cells.push("-".into());
+            }
+            if has_code {
+                cells.push(if !r.code.is_empty() || !r.code_refs.is_empty() {
+                    format_code_anchors_md(&r.code_refs, &r.code)
+                } else {
+                    "-".into()
+                });
             }
             if has_refs {
                 cells.push(format_refs_list(ctx, &r.refs, from_file));
@@ -1099,28 +1192,44 @@ pub(crate) fn render_board_md(ctx: &MarkdownContext<'_>, board: &BoardIr, from_f
                 .as_ref()
                 .map(|r| format_ref_link(ctx, r, from_file))
                 .unwrap_or_else(|| "-".into());
-            let mut detail = it.description.clone();
+            let seed_item = board.items.iter().find(|s| s.id == it.id);
+            let mut detail_parts: Vec<String> = Vec::new();
+            if !it.description.trim().is_empty() {
+                detail_parts.push(escape_cell(&rewrite_inline_refs(
+                    ctx,
+                    it.description.trim(),
+                    from_file,
+                )));
+            }
             if let Some(steps) = &it.repro_steps
                 && !steps.trim().is_empty()
             {
-                if !detail.is_empty() {
-                    detail.push_str(" · ");
-                }
-                detail.push_str("复现: ");
-                detail.push_str(steps.trim());
+                detail_parts.push(format!(
+                    "复现: {}",
+                    escape_cell(&rewrite_inline_refs(ctx, steps.trim(), from_file))
+                ));
+            }
+            if let Some(seed) = seed_item
+                && (!seed.code.is_empty() || !seed.code_refs.is_empty())
+            {
+                detail_parts.push(format!(
+                    "代码: {}",
+                    format_code_anchors_md(&seed.code_refs, &seed.code)
+                ));
             }
             if let Some(res) = &it.resolution
                 && !res.trim().is_empty()
             {
-                if !detail.is_empty() {
-                    detail.push_str(" · ");
-                }
-                detail.push_str("结论: ");
-                detail.push_str(res.trim());
+                detail_parts.push(format!(
+                    "结论: {}",
+                    escape_cell(&rewrite_inline_refs(ctx, res.trim(), from_file))
+                ));
             }
-            if detail.is_empty() {
-                detail = "-".into();
-            }
+            let detail = if detail_parts.is_empty() {
+                "-".into()
+            } else {
+                detail_parts.join(" · ")
+            };
             md.push_str(&format!(
                 "| `{}` | `{}` | {} | {} | {} | {} |\n",
                 escape_cell(&it.id),
@@ -1128,7 +1237,7 @@ pub(crate) fn render_board_md(ctx: &MarkdownContext<'_>, board: &BoardIr, from_f
                 escape_cell(&it.title),
                 escape_cell(&tags),
                 target_str,
-                escape_cell(&detail),
+                detail,
             ));
         }
         md.push('\n');

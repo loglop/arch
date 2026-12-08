@@ -4,6 +4,8 @@
 
 er er_model "核心订单与履约数据模型 ER" {
   entity orders "orders · 订单核心主表" [已有] {
+    note: "核心订单表 DDL 详见 @code(\"core:db/migrations/V001__create_orders.sql:1-42\")"
+    code: ["core:db/migrations/V001__create_orders.sql:1-42"]
     order_id       : varchar(64)  [PK]       { note: "全局雪花订单主键" }
     customer_id    : varchar(64)  [FK,IDX]   { note: "下单买家 ID" }
     merchant_id    : varchar(64)  [FK,IDX]   { note: "归属商户 ID" }
@@ -101,7 +103,7 @@ table task_catalog "全量任务与表结构清册" {
   columns: [所属领域, 编号, 状态, 模块或任务名, 调度或落库说明, 核心契约与边界]
 
   | 核心交易 | T_RISK | [微调]   | 交易风控引擎         | 同步前置拦截，耗时 < 30ms         | 命中黑名单直接拒绝下单，不进入状态机                           | #T_RISK   @ref(@checkout_flow#N_RISK)
-  | 核心交易 | T_ORD  | [微调]   | 订单核心服务         | 落 orders / order_items 主库      | 严格幂等令牌防重复下单；库存采用预占 + 支付确认扣减            | #T_ORD    @ref(@checkout_flow#N_ORD, @er_model#orders)
+  | 核心交易 | T_ORD  | [微调]   | 订单核心服务         | 落 orders / order_items 主库      | 严格幂等令牌防重复下单；核心状态机见 @code("core:order-service/src/OrderStateMachine.java:88-164") | #T_ORD    @ref(@checkout_flow#N_ORD, @er_model#orders) @code("core:order-service/src/OrderStateMachine.java:88-164")
   | 核心交易 | T_PAY  | [复用]   | 支付清算服务（统一） | 复用统一收单网关                  | 单笔主支付单 channel_txn_no 唯一，供日终对账锚定               | #T_PAY    @when(payment_mode == unified) @ref(@checkout_flow#N_PAY_UNIFIED, @batch_dag#B_RECON, @er_model#payments)
   | 核心交易 | T_PAYS | [新开发] | 支付清算服务（分账） | 新增分账账本与 split_rule_id      | 支持平台与商户实时拆账，对账异常自动挂起提现                   | #T_PAYS   @when(payment_mode == split) @ref(@checkout_flow#N_PAY_SPLIT, @er_model#payments)
   | 履约检索 | T_FUL  | [微调]   | 履约调度与发运       | 消费 order.paid 异步派单          | 落 shipments 表并回写物流轨迹，不阻塞下单主线程                | #T_FUL    @ref(@checkout_flow#N_FUL, @er_model#shipments)
@@ -135,6 +137,7 @@ doc arch_notes "架构关键判断与风险提示" {
   callout info "总体演进原则：主链强一致 + 履约/检索/审计异步解耦" {
     """
     核心交易链路聚焦 @checkout_flow#N_ORD 与 @checkout_flow#N_PAY_UNIFIED / @checkout_flow#N_PAY_SPLIT 强一致落库；履约、检索与审计全部经 @checkout_flow#N_MQ 异步解耦，数据模型详见 @er_model#orders。
+    关键代码锚点：网关鉴权 @code("gateway:com/example/gateway/GatewayAuthFilter.java:45-112")、状态机流转 @code("core:order-service/src/OrderStateMachine.java:88-164")。
     """
   }
 

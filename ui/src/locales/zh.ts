@@ -41,6 +41,18 @@ export const zh: Record<MessageKey, string> = {
   'header.removeRecentAria': '从最近列表移除 {title}',
   'header.exitToHub': '退出至工作区首页',
   'header.diagnosticsCount': '{count} 诊断',
+  'header.diagnosticsAria': '查看 {count} 条编译诊断详情',
+  'diagnostics.title': '编译诊断详情',
+  'diagnostics.summary': '{errors} 个错误 · {warnings} 个警告',
+  'diagnostics.filterAll': '全部 ({count})',
+  'diagnostics.filterError': '错误 ({count})',
+  'diagnostics.filterWarning': '警告 ({count})',
+  'diagnostics.severityError': '错误',
+  'diagnostics.severityWarning': '警告',
+  'diagnostics.copyAll': '复制全部',
+  'diagnostics.copiedToast': '已复制 {count} 条诊断信息',
+  'diagnostics.openSourceAria': '查看源码 {file} 第 {line} 行',
+  'diagnostics.emptyFilter': '当前筛选条件下没有诊断条目',
   'header.layouts': '布局',
   'header.saveCurrentLayout': '保存当前布局...',
   'header.overwriteLayout': '覆盖保存「{name}」',
@@ -158,6 +170,7 @@ export const zh: Record<MessageKey, string> = {
   'toast.exportZipWithSvg': '已导出 {filename}：{docCount} 篇 Markdown + {svgCount} 张 SVG{fallback}',
   'toast.exportZipFallbackSuffix': '（{count} 张回退纯文本）',
   'toast.exportZipNoSvg': '已导出 {filename}：{docCount} 篇标准 Markdown + 离线 HTML 壳',
+  'toast.copiedId': '已复制：{text}',
 
   // StudioSidebar
   'sidebar.title': '视图大纲',
@@ -167,6 +180,9 @@ export const zh: Record<MessageKey, string> = {
   'sidebar.groupModels': '时间轴与模型',
   'sidebar.groupTablesDocs': '联动表与文档',
   'sidebar.openedAria': '已打开',
+  'sidebar.subgraphOf': '来自 {node}',
+  'sidebar.expandSubgraphsAria': '展开「{title}」下的 {count} 张子图',
+  'sidebar.collapseSubgraphsAria': '收起「{title}」下的子图',
 
   // SplitWorkbench
   'workbench.emptyTitle': '当前没有打开的页签',
@@ -196,9 +212,14 @@ export const zh: Record<MessageKey, string> = {
   'controls.graphDecisionsHeader': '当前图谱分支决策（也可在分组框内直接切换）',
   'controls.viewDecisionsLabel': '当前视图决策',
   'controls.commentDecisionAria': '查看或评论决策 {title}',
+  'controls.resolvedCommentsToggle': '已解决评论',
+  'controls.resolvedCommentsAria': '切换显示已解决评论',
+  'controls.resolvedCommentsShowTooltip': '在画布（绿色角标）与节点详情中显示已解决评论',
+  'controls.resolvedCommentsHideTooltip': '隐藏已解决评论（当前图谱含 {count} 条）',
 
   // GraphCanvas
   'graph.openCommentsAria': '{count} 条待处理评论',
+  'graph.resolvedCommentsAria': '{count} 条已解决评论',
   'graph.deprecated': '已弃用',
   'graph.confirmedAria': '已定案：{title}',
   'graph.confirmedShort': '定案',
@@ -217,6 +238,26 @@ export const zh: Record<MessageKey, string> = {
   'graph.allEdges': '全部连线',
   'graph.focusedNode': '已聚焦：{title}（{count} 个相邻）',
   'graph.clearFocusAria': '取消聚焦',
+  'graph.drilldownShort': '进入子图',
+  'graph.drilldownAria': '进入子图：{title}',
+  'graph.drilldownTooltipTitle': '子图详情：{title}',
+  'graph.drilldownTooltipHint': '点击底栏原位进入子图（支持面包屑返回）；双击节点查看详情与评论',
+  'graph.drilldownCountNodes': '{count} 步',
+  'graph.drilldownCountItems': '{count} 项',
+  'graph.linksTag': '关联',
+  'graph.linksTagAria': '展开查看 {count} 项跨图与明细表关联',
+  'graph.linksPopoverForward': '跨图跳转',
+  'graph.linksPopoverBacklinks': '关联明细表',
+  'graph.openDrilldownMenu': '进入子图：{title}',
+
+  // Drilldown breadcrumb
+  'drilldown.trailAria': '子图层级路径',
+  'drilldown.back': '返回上级',
+  'drilldown.backToParentAria': '返回上级：{title}',
+
+  // Inspector drilldown
+  'inspector.sectionDrilldown': '子图详细方案',
+  'inspector.openDrilldown': '进入子图',
 
   // ErCanvas
   'er.collapseKeyCols': '收起至关键列',
@@ -338,6 +379,10 @@ export const zh: Record<MessageKey, string> = {
   'inspector.viewAllBacklinks': '查看全部 {count} 项 →',
   'inspector.sectionTimelineRisk': '时间待定 / 风险提醒',
   'inspector.relatedComments': '关联评论 ({count})',
+  'inspector.relatedCommentsBreakdown': '{open} 待处理 · {resolved} 已解决',
+  'inspector.showHiddenResolved': '显示 {count} 条已解决',
+  'inspector.hideResolved': '隐藏已解决',
+  'inspector.resolvedBadge': '已解决',
   'inspector.noTargetComments': '暂无评论，可在下方直接补充意见。',
   'inspector.commentPlaceholder': '写下改图意见或评审结论（落盘至 .arch/comments.json）',
   'inspector.commentPlaceholderBrowser': '写下改图意见或评审结论（暂存当前会话内存，刷新清空，可导出为 comments.json）',
@@ -356,6 +401,9 @@ export const zh: Record<MessageKey, string> = {
   'inspector.deleteCommentAria': '删除评论',
   'inspector.locateTargetAria': '定位到 {title}',
   'inspector.inspectTargetAria': '查看 {title} 详情',
+  'inspector.copyIdAria': '复制标识 {id}',
+  'inspector.copyIdTooltip': '复制 {id}',
+  'inspector.copiedIdTooltip': '已复制 {id}',
 
   // ServerFolderBrowserDialog
   'browser.platformLinux': 'Linux 服务端',
@@ -400,4 +448,34 @@ export const zh: Record<MessageKey, string> = {
   'ref.kindDoc': '文档',
   'ref.kindOther': '链接',
   'ref.jumpTo': '跳转至「{title}」',
+  'ref.codeRefAria': '预览并跳转至 {title}',
+  'ref.clickToJump': '点击跳转',
+
+  // Code anchors
+  'code.openInGit': '在仓库中打开',
+  'code.openInGitAria': '打开代码锚点 {label}',
+  'code.copyAnchor': '复制代码定位',
+  'code.copied': '已复制',
+  'code.plainHint': '纯文本锚点（未绑定仓库）',
+  'code.repoLabel': '仓库',
+  'code.refLabel': '分支/版本',
+
+  // ContextMenu
+  'contextMenu.copyViewId': '复制视图 ID',
+  'contextMenu.copyDocId': '复制文档 ID',
+  'contextMenu.copyBlockId': '复制区块 ID',
+  'contextMenu.copyNodeId': '复制节点 ID',
+  'contextMenu.copyGroupId': '复制分组 ID',
+  'contextMenu.copyEdgeId': '复制连线 ID',
+  'contextMenu.copyRowId': '复制行 ID',
+  'contextMenu.copyTableId': '复制表格 ID',
+  'contextMenu.inspectAndComment': '查看详情 / 添加评论',
+  'contextMenu.openInCurrentPane': '在当前分屏打开',
+  'contextMenu.openInRightSplit': '在右侧分屏打开',
+  'contextMenu.splitRight': '向右分屏',
+  'contextMenu.splitDown': '向下分屏',
+  'contextMenu.closeTab': '关闭当前',
+  'contextMenu.closeOtherTabs': '关闭其他',
+  'contextMenu.closeRightTabs': '关闭右侧',
+  'contextMenu.closeAllTabs': '关闭全部',
 };
