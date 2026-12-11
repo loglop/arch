@@ -11,7 +11,7 @@
 - **Live Browser Studio (Zero Backend / WASM)**: [https://arch.loglop.app](https://arch.loglop.app)
 - **Product Homepage & Skill Download**: [https://arch.loglop.org](https://arch.loglop.org)
 - **Agent Skill (Single Source of Truth)**: [`skills/arch/SKILL.md`](./skills/arch/SKILL.md)
-- **Releases**: [GitHub Releases (`v0.2.1`)](https://github.com/loglop/arch/releases) · [Changelog](./CHANGELOG.md)
+- **Releases**: [GitHub Releases (`v0.2.2`)](https://github.com/loglop/arch/releases) · [Changelog](./CHANGELOG.md)
 
 ---
 
@@ -85,20 +85,20 @@ Run `arch dsl --list` or `arch dsl <topic>` (e.g. `arch dsl choice`, `arch dsl l
 
 ## Install
 
-### Download Prebuilt Releases (`v0.2.1`)
+### Download Prebuilt Releases (`v0.2.2`)
 
-Download the archive for your platform from [GitHub Releases](https://github.com/loglop/arch/releases/tag/v0.2.1) and verify with `SHA256SUMS.txt`:
+Download the archive for your platform from [GitHub Releases](https://github.com/loglop/arch/releases/tag/v0.2.2) and verify with `SHA256SUMS.txt`:
 
-- **macOS (Apple Silicon)**: `arch-v0.2.1-aarch64-apple-darwin.tar.gz` (Desktop GUI + Server + CLI)
-- **macOS (Intel)**: `arch-v0.2.1-x86_64-apple-darwin.tar.gz` (Desktop GUI + Server + CLI)
-- **Windows (x64)**: `arch-v0.2.1-x86_64-pc-windows-msvc.zip` (WebView2 GUI + Server + CLI)
-- **Linux (x64 static musl)**: `arch-v0.2.1-x86_64-unknown-linux-musl.tar.gz` (Headless Server + CLI)
-- **Self-Hosted Static Web Bundle**: `arch-v0.2.1-web-standalone.tar.gz` (Serverless WASM Studio)
-- **Cross-Agent Skill Bundle**: `arch-v0.2.1-skill.zip` (`arch/SKILL.md` for AGY, Claude Code, Codex, Cursor)
+- **macOS (Apple Silicon)**: `arch-v0.2.2-aarch64-apple-darwin.tar.gz` (Desktop GUI + Server + CLI)
+- **macOS (Intel)**: `arch-v0.2.2-x86_64-apple-darwin.tar.gz` (Desktop GUI + Server + CLI)
+- **Windows (x64)**: `arch-v0.2.2-x86_64-pc-windows-msvc.zip` (WebView2 GUI + Server + CLI)
+- **Linux (x64 static musl)**: `arch-v0.2.2-x86_64-unknown-linux-musl.tar.gz` (Headless Server + CLI)
+- **Self-Hosted Static Web Bundle**: `arch-v0.2.2-web-standalone.tar.gz` (Serverless WASM Studio)
+- **Cross-Agent Skill Bundle**: `arch-v0.2.2-skill.zip` (`arch/SKILL.md` for AGY, Claude Code, Codex, Cursor)
 
 ### Build from Source
 
-Prerequisites: Rust (edition 2024 / 1.85+), Node.js 20+, and `wasm-pack` (only needed for the standalone WASM bundle).
+Prerequisites: Rust (edition 2024 / 1.89+), Node.js 20+, and `wasm-pack` (only needed for the standalone WASM bundle).
 
 ```bash
 # 1. Build embedded web UI assets

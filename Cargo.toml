@@ -12,7 +12,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.1"
+version = "0.2.2"
 edition = "2024"
 license = "MIT"
 description = "Stateful Architecture & Human-Agent Collaboration Studio — ArchDSL compiler, interactive decision sandbox, built-in Agent Skill, native desktop app, HTTP/SSE server, and browser WASM engine"
@@ -45,7 +45,7 @@ mime_guess = "2"
 rust-embed = { version = "8", features = ["debug-embed"] }
 axum = { version = "0.8", features = ["macros"] }
 clap = { version = "4", features = ["derive"] }
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 base64 = "0.22"
 wasm-bindgen = "0.2"
 

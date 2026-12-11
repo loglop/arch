@@ -5,6 +5,11 @@ All notable changes to **Arch** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.2] - 2026-12-11
+
+### Security
+- **Upgrade `zip` crate (`2.6.1` → `9.9.0`)**: Upgraded the Rust `zip` dependency (using pure-Rust `deflate-flate2-zlib-rs` with `default-features = false`) to remediate Dependabot advisories `CVE-2026-115905` (`GHSA-m665-v7pm-7grj`), `CVE-2026-115909` (`GHSA-q7v9-x93c-xqv3`), and `CVE-2026-115906` (`GHSA-8hxf-qr8p-62x4`).
+
 ## [0.2.1] - 2026-12-08
 
 ### Added

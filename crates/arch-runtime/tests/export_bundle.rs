@@ -201,7 +201,7 @@ fn export_showcase_plan_b_zip_matches_outline_and_roundtrips() {
     let mut archived_names = BTreeSet::new();
     for i in 0..archive.len() {
         let entry = archive.by_index(i).unwrap();
-        archived_names.insert(entry.name().to_string());
+        archived_names.insert(entry.name().expect("valid utf-8 entry name").into_owned());
     }
     assert!(archived_names.contains(&format!(
         "{}/{DIR_GRAPHS}/checkout_flow.md",
