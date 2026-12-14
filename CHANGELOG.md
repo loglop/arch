@@ -5,6 +5,21 @@ All notable changes to **Arch** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-14
+
+### Added
+- **Interactive `ui` Wireframe & Prototype View (8th Linked View)**: Added full `ui` view support across `arch-ir`, `arch-compiler`, `arch-runtime`, Studio (`UiCanvas`), MCP Apps, and CLI. Author single-screen or multi-screen interactive prototypes (`screen <id> "<title>" { device: desktop|tablet|mobile|modal|drawer ... }`) with 34 built-in primitives, embedded pipe tables, `choice`/`when` UX variant comparison, clickable `go: #screen_id` navigation (opening `modal`/`drawer` overlays or switching screens), static cross-diagram validation, Markdown/ZIP export, `arch dsl ui`, updated `skills/arch/SKILL.md`, and `examples/order-platform-showcase/05-ui-prototypes.arch` (included in the Browser WASM built-in showcase).
+- **MCP Server & MCP Apps Integration (`arch mcp` & `POST /mcp`)**: Added JSON-RPC 2.0 MCP server support over both stdio (`arch mcp`) and stateless HTTP (`arch serve` `POST /mcp`), exposing four tools:
+  - `arch_preview`: Compiles and opens an interactive Studio pane (`ui://arch/preview.html`) backed by `AppDispatcher`.
+  - `arch_inline`: Compiles a single inline ArchDSL snippet or local `.arch` file in memory and renders a single-file interactive card (`ui://arch/inline.html`) directly in chat, failing closed on compilation errors by default (`allowErrors: true` opt-in).
+  - `arch_dsl` & `arch_check`: On-demand built-in ArchDSL manual lookup and static validation over MCP without workspace setup.
+  - Supports generic `X-MCP-Client-UI` (overridable via `ARCH_MCP_UI_HEADER`) and standard `io.modelcontextprotocol/ui` capability detection.
+- **Unified Keyboard Shortcuts & `Cmd/Ctrl+K` Command Palette**: Added self-contained keyboard shortcut orchestration (`ShortcutProvider`), a searchable `Cmd/Ctrl+K` Command Palette for views/decisions/actions, a `?` `ShortcutsModal`, single-source shortcut hints across Studio controls, and unit test coverage (`ui/tests/shortcuts.test.ts`).
+
+### Changed
+- **Inline Diagram Rendering & Semantic Dark Mode Polish**: Refined all 8 diagram views for compact inline MCP App rendering, semantic dark-surface contrast, and automatic system theme detection across Web and Browser WASM modes.
+- **CI & Release MCP Bundle Integration**: Updated CI and Release workflows to run `npm --prefix ui run test` and `npm --prefix ui run build:mcp`, embedding `dist/mcp-ui/{preview,inline}.html` into all prebuilt platform binaries while keeping bare-clone `cargo test --workspace` passing when frontend assets have not been prebuilt.
+
 ## [0.2.2] - 2026-12-11
 
 ### Security

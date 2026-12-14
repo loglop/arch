@@ -683,7 +683,7 @@ impl<'a> Parser<'a> {
     }
 
     /// 按逗号分隔解析表格列名列表；单个未加引号列名中若含空格（多个连续 token），自动合并为同一列。
-    fn parse_table_columns_list(&mut self) -> Vec<String> {
+    pub(crate) fn parse_table_columns_list(&mut self) -> Vec<String> {
         let mut cols = Vec::new();
         if !self.eat(&TokenKind::LBracket) {
             if let Some(one) = self.expect_ident_or_string() {

@@ -78,6 +78,38 @@ pub fn validate_workspace(ir: &mut WorkspaceIr) {
             entry.insert(item.id.clone());
         }
     }
+    for ui in &ir.uis {
+        let entry = symbols.entry(ui.id.clone()).or_default();
+        let mut seen_explicit: HashSet<String> = HashSet::new();
+        for screen in &ui.screens {
+            if !seen_explicit.insert(screen.id.clone()) {
+                push_diag(
+                    &mut diags,
+                    "warning",
+                    screen.span.as_ref().or(ui.span.as_ref()),
+                    format!(
+                        "Duplicate screen ID '{}' in ui '{}'",
+                        screen.id, ui.id
+                    ),
+                );
+            }
+            entry.insert(screen.id.clone());
+        }
+        ui.visit_nodes(&mut |n| {
+            if n.explicit_id && !seen_explicit.insert(n.id.clone()) {
+                push_diag(
+                    &mut diags,
+                    "warning",
+                    n.span.as_ref().or(ui.span.as_ref()),
+                    format!(
+                        "Duplicate explicit node ID '{}' in ui '{}'",
+                        n.id, ui.id
+                    ),
+                );
+            }
+            entry.insert(n.id.clone());
+        });
+    }
 
     // 3. Validate presets
     for preset in &ir.presets {
@@ -480,7 +512,175 @@ pub fn validate_workspace(ir: &mut WorkspaceIr) {
         });
     }
 
+    // 5b. Validate UI diagrams
+    for ui in &ir.uis {
+        for ch in &ui.choices {
+            match decision_opts.get(&ch.decision) {
+                None => push_diag(
+                    &mut diags,
+                    "error",
+                    ch.span.as_ref().or(ui.span.as_ref()),
+                    format!(
+                        "Choice block in ui '{}' references unknown decision '{}'",
+                        ui.id, ch.decision
+                    ),
+                ),
+                Some((kind, ordered_opts, opt_set)) => {
+                    let mut seen: HashSet<String> = HashSet::new();
+                    for opt in &ch.options {
+                        if !seen.insert(opt.clone()) {
+                            push_diag(
+                                &mut diags,
+                                "warning",
+                                ch.span.as_ref().or(ui.span.as_ref()),
+                                format!(
+                                    "Duplicate option '{}' in choice '{}' of ui '{}'",
+                                    opt, ch.decision, ui.id
+                                ),
+                            );
+                        }
+                        if kind == "enum" && !opt_set.is_empty() && !opt_set.contains(opt) {
+                            push_diag(
+                                &mut diags,
+                                "error",
+                                ch.span.as_ref().or(ui.span.as_ref()),
+                                format!(
+                                    "Choice '{}' in ui '{}' uses unknown option '{}'",
+                                    ch.decision, ui.id, opt
+                                ),
+                            );
+                        } else if kind == "bool" && opt != "true" && opt != "false" {
+                            push_diag(
+                                &mut diags,
+                                "error",
+                                ch.span.as_ref().or(ui.span.as_ref()),
+                                format!(
+                                    "Boolean choice '{}' in ui '{}' expects 'true' or 'false', found '{}'",
+                                    ch.decision, ui.id, opt
+                                ),
+                            );
+                        }
+                    }
+                    let expected: Vec<String> = if kind == "bool" {
+                        vec!["true".into(), "false".into()]
+                    } else {
+                        ordered_opts.clone()
+                    };
+                    let missing: Vec<String> = expected
+                        .into_iter()
+                        .filter(|o| !seen.contains(o))
+                        .collect();
+                    if !missing.is_empty() {
+                        push_diag(
+                            &mut diags,
+                            "warning",
+                            ch.span.as_ref().or(ui.span.as_ref()),
+                            format!(
+                                "Choice '{}' in ui '{}' is missing option(s) [{}]; add explicit branch option(s) so all variants can be previewed",
+                                ch.decision,
+                                ui.id,
+                                missing.join(", ")
+                            ),
+                        );
+                    }
+                }
+            }
+        }
+
+        let screen_ids: HashSet<&str> = ui.screens.iter().map(|s| s.id.as_str()).collect();
+        for screen in &ui.screens {
+            let screen_sp = screen.span.as_ref().or(ui.span.as_ref());
+            if !matches!(
+                screen.device.as_str(),
+                "desktop" | "tablet" | "mobile" | "modal" | "drawer"
+            ) {
+                push_diag(
+                    &mut diags,
+                    "warning",
+                    screen_sp,
+                    format!(
+                        "UI '{}' screen '{}' uses unknown device '{}' (expected desktop|tablet|mobile|modal|drawer)",
+                        ui.id, screen.id, screen.device
+                    ),
+                );
+            }
+            if let Some(w) = &screen.when {
+                validate_when(w, screen_sp, &decision_opts, &mut diags);
+            }
+            for l in &screen.links {
+                validate_ref(l, screen_sp, &symbols, &mut diags);
+            }
+            if let Some(note) = &screen.note {
+                for m in parse_inline_media_refs(note) {
+                    validate_media_ref(&m, screen_sp, ir, &mut diags);
+                }
+            }
+            screen.visit_nodes(&mut |n| {
+                let sp = n.span.as_ref().or(screen_sp);
+                if let Some(w) = &n.when {
+                    validate_when(w, sp, &decision_opts, &mut diags);
+                }
+                if let Some(go) = &n.go {
+                    if go.diagram == ui.id {
+                        if let Some(el) = &go.element
+                            && !screen_ids.contains(el.as_str())
+                        {
+                            push_diag(
+                                &mut diags,
+                                "warning",
+                                sp,
+                                format!(
+                                    "UI '{}' node '{}' go target '#{}' does not match any screen in ui '{}'",
+                                    ui.id, n.id, el, ui.id
+                                ),
+                            );
+                        }
+                    } else {
+                        validate_ref(go, sp, &symbols, &mut diags);
+                    }
+                }
+                for l in &n.links {
+                    validate_ref(l, sp, &symbols, &mut diags);
+                }
+                if let Some(m) = &n.media {
+                    validate_media_ref(m, sp, ir, &mut diags);
+                }
+                if let Some(note) = &n.note {
+                    for m in parse_inline_media_refs(note) {
+                        validate_media_ref(&m, sp, ir, &mut diags);
+                    }
+                }
+                if let Some(tbl) = &n.table {
+                    let col_count = tbl.columns.len();
+                    for (idx, row) in tbl.rows.iter().enumerate() {
+                        if col_count > 0 && row.len() != col_count {
+                            push_diag(
+                                &mut diags,
+                                "error",
+                                sp,
+                                format!(
+                                    "UI '{}' table node '{}' row {} has {} cell(s), expected {} column(s)",
+                                    ui.id,
+                                    n.id,
+                                    idx + 1,
+                                    row.len(),
+                                    col_count
+                                ),
+                            );
+                        }
+                        for cell in row {
+                            for m in parse_inline_media_refs(cell) {
+                                validate_media_ref(&m, sp, ir, &mut diags);
+                            }
+                        }
+                    }
+                }
+            });
+        }
+    }
+
     // 6. Validate views
+    let ui_ids: HashSet<&str> = ir.uis.iter().map(|u| u.id.as_str()).collect();
     for v in &ir.views {
         for d in &v.pin_decisions {
             if !decision_opts.contains_key(d) {
@@ -490,10 +690,14 @@ pub fn validate_workspace(ir: &mut WorkspaceIr) {
         for p in &v.panels {
             if !symbols.contains_key(&p.target_id) {
                 push_diag(&mut diags, "error", v.span.as_ref(), format!("View '{}' panel references unknown target '{}'", v.id, p.target_id));
+            } else if p.kind == "ui" && !ui_ids.contains(p.target_id.as_str()) {
+                push_diag(&mut diags, "error", v.span.as_ref(), format!("View '{}' panel 'ui({})' does not refer to a ui diagram", v.id, p.target_id));
             }
             for tab in &p.tabs {
                 if !symbols.contains_key(&tab.target_id) {
                     push_diag(&mut diags, "error", v.span.as_ref(), format!("View '{}' tab references unknown target '{}'", v.id, tab.target_id));
+                } else if tab.kind == "ui" && !ui_ids.contains(tab.target_id.as_str()) {
+                    push_diag(&mut diags, "error", v.span.as_ref(), format!("View '{}' tab 'ui({})' does not refer to a ui diagram", v.id, tab.target_id));
                 }
             }
         }
@@ -724,6 +928,34 @@ fn resolve_and_validate_code_anchors(ir: &mut WorkspaceIr, diags: &mut Vec<Diagn
             if let Some(steps) = &item.repro_steps {
                 validate_inline_code_text(steps, sp, &meta, diags);
             }
+        }
+    }
+
+    for ui in &mut ir.uis {
+        let ui_span = ui.span.clone();
+        for screen in &mut ui.screens {
+            let screen_span = screen.span.clone().or_else(|| ui_span.clone());
+            screen.code_refs = resolve_code_list(&screen.code, screen_span.as_ref(), &meta, diags);
+            if let Some(note) = &screen.note {
+                validate_inline_code_text(note, screen_span.as_ref(), &meta, diags);
+            }
+            screen.visit_nodes_mut(&mut |n| {
+                let sp = n.span.as_ref().or(screen_span.as_ref());
+                n.code_refs = resolve_code_list(&n.code, sp, &meta, diags);
+                if let Some(note) = &n.note {
+                    validate_inline_code_text(note, sp, &meta, diags);
+                }
+                if let Some(sub) = &n.sub {
+                    validate_inline_code_text(sub, sp, &meta, diags);
+                }
+                if let Some(tbl) = &n.table {
+                    for row in &tbl.rows {
+                        for cell in row {
+                            validate_inline_code_text(cell, sp, &meta, diags);
+                        }
+                    }
+                }
+            });
         }
     }
 }

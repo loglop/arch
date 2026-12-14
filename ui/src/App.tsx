@@ -4,8 +4,10 @@ import { Menu } from '@base-ui/react/menu';
 import { Tooltip } from '@base-ui/react/tooltip';
 import {
   ArrowLeft,
+  ArrowSquareOut,
   ArrowsClockwise,
   BookmarkSimple,
+  Browsers,
   CaretDown,
   CaretRight,
   ChatCircleDots,
@@ -14,25 +16,35 @@ import {
   CircleNotch,
   Compass,
   Copy,
+  Database,
   DotsThree,
   DownloadSimple,
   FileArchive,
   FileCode,
+  FileText,
   FloppyDisk,
+  FlowArrow,
   FolderOpen,
   FolderPlus,
+  Graph,
+  Info,
+  Kanban,
   Layout,
   Monitor,
   Moon,
+  PaperPlaneTilt,
   PencilSimple,
   Plus,
   Robot,
   ShieldCheck,
   SidebarSimple,
   SignOut,
+  SlidersHorizontal,
   Sparkle,
   Sun,
+  Table as TableIcon,
   TerminalWindow,
+  Timer,
   Translate,
   Trash,
   TreeStructure,
@@ -59,9 +71,14 @@ import {
   copyText,
   downloadBase64File,
   downloadText,
+  isMcpMode,
   isStandaloneMode,
+  mcpHelpers,
+  openExternalUrl,
   standaloneHelpers,
   subscribeWorkspaceEvents,
+  type McpHostCapabilities,
+  type McpLaunchPayload,
   type StandaloneSourceInfo,
 } from './lib/api';
 import {
@@ -73,7 +90,7 @@ import {
   collectOpenBoardIssues,
   getArchSkillMarkdown,
 } from './lib/agentSkill';
-import { enforceConfirmedDecisions, evalCondition, findDocBlock } from './lib/eval';
+import { enforceConfirmedDecisions, evalCondition, findDocBlock, findUiElement } from './lib/eval';
 import {
   buildDrilldownParentMap,
   deriveStaticBreadcrumbTrail,
@@ -81,10 +98,23 @@ import {
   type DrilldownStep,
 } from './lib/drilldown';
 import { useI18n } from './lib/i18n';
+import { formatShortcut, isMacPlatform, resolveShortcutKeys, type ShortcutSpec } from './lib/shortcuts';
 import { useTheme } from './lib/theme';
+import {
+  CommandPaletteTriggerButton,
+  ShortcutKeys,
+  ShortcutProvider,
+  ShortcutsTriggerButton,
+  useCommandItems,
+  useShortcutContextOptional,
+  useShortcutKeys,
+  useShortcuts,
+  type CommandItem,
+} from './components/ShortcutProvider';
 import { GraphCanvas } from './components/GraphCanvas';
 import { ErCanvas } from './components/ErCanvas';
 import { BoardView } from './components/BoardView';
+import { UiCanvas } from './components/UiCanvas';
 import { DocView, SequenceView, TableView, TimelineView } from './components/RichDiagrams';
 import { StudioSidebar } from './components/StudioSidebar';
 import { CommentsDrawer, InspectorDrawer } from './components/InspectorDrawer';
@@ -139,7 +169,7 @@ function loadTempLayoutForBundle(
   activePaneId: string | null;
   layoutId: string | null;
 } | null {
-  if (isStandaloneMode() || typeof window === 'undefined' || !workspaceKey) return null;
+  if (isStandaloneMode() || isMcpMode() || typeof window === 'undefined' || !workspaceKey) return null;
   try {
     const raw = window.localStorage.getItem(`${TEMP_LAYOUT_STORAGE_PREFIX}${workspaceKey}`);
     if (!raw) return null;
@@ -173,7 +203,7 @@ function saveTempLayout(
   activePaneId: string | null,
   activeLayoutId: string | null
 ): void {
-  if (isStandaloneMode() || typeof window === 'undefined' || !workspaceKey || !tree) return;
+  if (isStandaloneMode() || isMcpMode() || typeof window === 'undefined' || !workspaceKey || !tree) return;
   try {
     const payload: StoredTempLayout = {
       version: 1,
@@ -237,16 +267,70 @@ function initialWorkbenchForBundle(
     const leaf = createSinglePaneTree([t], t.id);
     return { tree: leaf, activePaneId: leaf.id, layoutId: null };
   }
+  if ((b.ir.uis ?? []).length > 0) {
+    const t = makeTab('ui', b.ir.uis![0].id);
+    const leaf = createSinglePaneTree([t], t.id);
+    return { tree: leaf, activePaneId: leaf.id, layoutId: null };
+  }
   return { tree: null, activePaneId: null, layoutId: null };
 }
 
 export function App() {
+  const { t } = useI18n();
+  const isMac = isMacPlatform();
+  return (
+    <ShortcutProvider
+      enableCommandPalette
+      helpGroupTitle={t('shortcuts.groupGeneral')}
+      helpItemLabel={t('shortcuts.openHelp')}
+      helpItemDescription={isMac ? t('shortcuts.openHelpDescMac') : t('shortcuts.openHelpDescOther')}
+      paletteGroupTitle={t('shortcuts.groupGeneral')}
+      paletteItemLabel={t('shortcuts.openCommandPalette')}
+      paletteItemDescription={
+        isMac ? t('shortcuts.openCommandPaletteDescMac') : t('shortcuts.openCommandPaletteDescOther')
+      }
+      modalProps={{
+        title: t('shortcuts.modalTitle'),
+        description: t('shortcuts.modalDesc'),
+        emptyText: t('shortcuts.empty'),
+        orText: t('shortcuts.or'),
+        closeLabel: t('common.close'),
+      }}
+      commandPaletteProps={{
+        title: t('palette.title'),
+        placeholder: t('palette.placeholder'),
+        emptyText: t('palette.empty'),
+        defaultGroupTitle: t('palette.groupActions'),
+        closeLabel: t('common.close'),
+        clearLabel: t('common.clear'),
+        footerHints: {
+          navigate: t('palette.hintNavigate'),
+          select: t('palette.hintSelect'),
+          close: t('palette.hintClose'),
+        },
+      }}
+    >
+      <ArchStudioApp />
+    </ShortcutProvider>
+  );
+}
+
+function ArchStudioApp() {
   const { locale, toggleLocale, t } = useI18n();
+  const isMac = isMacPlatform();
+  const shortcutHelpKey = formatShortcut({ key: '/', mod: true }, isMac).join(isMac ? '' : '+');
+  const shortcutPaletteKey = formatShortcut({ key: 'k', mod: true }, isMac).join(isMac ? '' : '+');
   const { preference: themePref, resolvedTheme, setPreference: setThemePref, setWorkspaceDefaultTheme } =
     useTheme();
   const standalone = isStandaloneMode();
+  const mcp = isMcpMode();
   const hasFsa = standalone && standaloneHelpers.hasFileSystemAccess();
   const [bundle, setBundle] = useState<WorkspaceBundle | null>(null);
+  const [mcpCaps, setMcpCaps] = useState<McpHostCapabilities>(() => mcpHelpers.getCapabilities());
+  const [mcpStudioUrl, setMcpStudioUrl] = useState<string | null>(() => mcpHelpers.getStudioUrl());
+  const [refreshingMcp, setRefreshingMcp] = useState(false);
+  const [sendingMcpHandoff, setSendingMcpHandoff] = useState(false);
+  const mcpLaunchReceivedRef = useRef(false);
 
   useEffect(() => {
     setWorkspaceDefaultTheme(bundle?.ir.meta.theme ?? null);
@@ -293,9 +377,9 @@ export function App() {
   const [showResolved, setShowResolved] = useState(false);
   const [toast, setToast] = useState<{ kind: 'info' | 'err'; text: string } | null>(null);
 
-  // Chrome visibility
+  // Chrome visibility (MCP aux_pane 宽度偏窄，默认折叠大纲侧栏把画布让给主图)
   const [sidebarOpen, setSidebarOpen] = useState(() =>
-    typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
+    !mcp && (typeof window !== 'undefined' ? window.innerWidth >= 1024 : true)
   );
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [commentsOpen, setCommentsOpen] = useState(false);
@@ -337,7 +421,7 @@ export function App() {
   }, []);
 
   const refresh = useCallback(
-    async (silent = false) => {
+    async (silent = false, mcpLaunch?: McpLaunchPayload) => {
       if (!silent) setLoading(true);
       try {
         const [wsList, cur] = await Promise.all([archApi.listWorkspaces(), archApi.getCurrent()]);
@@ -351,16 +435,73 @@ export function App() {
           setStandaloneSource(info);
         }
         if (cur && !cur.empty && cur.ir) {
-          const wsKey = resolveWorkspaceLayoutKey(wsList.active, cur);
-          setBundle(cur);
-          setSplitTree((prev) => {
-            if (prev && layoutWorkspaceKeyRef.current === wsKey) return prev;
-            const init = initialWorkbenchForBundle(cur, wsKey);
+          let effectiveBundle: WorkspaceBundle = cur;
+          // 当 Agent 调用 arch_preview 指定了 preset 或 decisions 覆盖时，在面板会话态即时生效
+          if (mcpLaunch) {
+            const nextDecisions: Record<string, DecisionValue> = { ...cur.state.decisions };
+            let nextPreset = cur.state.activePreset ?? null;
+            let overridden = false;
+            if (mcpLaunch.initialPreset) {
+              const matchedPreset = cur.ir.presets.find((p) => p.name === mcpLaunch.initialPreset);
+              if (matchedPreset) {
+                Object.assign(nextDecisions, matchedPreset.values);
+                nextPreset = matchedPreset.name;
+                overridden = true;
+              }
+            }
+            if (mcpLaunch.decisionOverrides && Object.keys(mcpLaunch.decisionOverrides).length > 0) {
+              Object.assign(nextDecisions, mcpLaunch.decisionOverrides);
+              overridden = true;
+            }
+            if (overridden) {
+              effectiveBundle = {
+                ...cur,
+                state: {
+                  ...cur.state,
+                  activePreset: nextPreset,
+                  decisions: enforceConfirmedDecisions(cur.ir, nextDecisions),
+                },
+              };
+            }
+          }
+
+          const wsKey = resolveWorkspaceLayoutKey(wsList.active ?? effectiveBundle.ir.workspaceDir, effectiveBundle);
+          setBundle(effectiveBundle);
+          if (mcp) {
+            setShowWorkspaceHub(false);
+            const resolvedStudioUrl = mcpLaunch?.studioUrl ?? mcpHelpers.getStudioUrl();
+            if (resolvedStudioUrl) setMcpStudioUrl(resolvedStudioUrl);
+          }
+
+          const targetView = mcpLaunch?.initialView
+            ? effectiveBundle.ir.views.find((v) => v.id === mcpLaunch.initialView)
+            : undefined;
+          const targetKind = mcpLaunch?.initialDiagramKind as WorkbenchItemKind | null | undefined;
+          const targetDiagramId = mcpLaunch?.initialDiagramId ?? null;
+
+          if (targetView) {
+            const res = buildTreeFromView(targetView);
             layoutWorkspaceKeyRef.current = wsKey;
-            setActivePaneId(init.activePaneId);
-            setActiveLayoutId(init.layoutId);
-            return init.tree;
-          });
+            setSplitTree(res.tree);
+            setActivePaneId(res.activePaneId);
+            setActiveLayoutId(`dsl:${targetView.id}`);
+          } else if (targetKind && targetDiagramId) {
+            const tab = makeTab(targetKind, targetDiagramId);
+            const leaf = createSinglePaneTree([tab], tab.id);
+            layoutWorkspaceKeyRef.current = wsKey;
+            setSplitTree(leaf);
+            setActivePaneId(leaf.id);
+            setActiveLayoutId(null);
+          } else {
+            setSplitTree((prev) => {
+              if (prev && layoutWorkspaceKeyRef.current === wsKey) return prev;
+              const init = initialWorkbenchForBundle(effectiveBundle, wsKey);
+              layoutWorkspaceKeyRef.current = wsKey;
+              setActivePaneId(init.activePaneId);
+              setActiveLayoutId(init.layoutId);
+              return init.tree;
+            });
+          }
         } else {
           layoutWorkspaceKeyRef.current = null;
           setBundle(null);
@@ -371,15 +512,65 @@ export function App() {
         setLoading(false);
       }
     },
-    [notify, standalone]
+    [mcp, notify, standalone]
   );
 
   useEffect(() => {
-    refresh();
-    return subscribeWorkspaceEvents(() => {
-      refresh(true);
+    if (!mcp) {
+      void refresh();
+      return subscribeWorkspaceEvents(() => {
+        void refresh(true);
+      });
+    }
+
+    const unsubCaps = mcpHelpers.subscribeCapabilities(setMcpCaps);
+    const unsubLaunch = mcpHelpers.subscribeLaunch((launch) => {
+      mcpLaunchReceivedRef.current = true;
+      if (launch.studioUrl) setMcpStudioUrl(launch.studioUrl);
+      if (launch.warning) notify(launch.warning, 'err');
+      if (launch.error) {
+        notify(launch.error, 'err');
+      }
+      if (launch.empty || !launch.workspace?.path) {
+        mcpHelpers.setActiveWorkspace(null);
+        layoutWorkspaceKeyRef.current = null;
+        setBundle(null);
+        setShowWorkspaceHub(true);
+        void refresh(false);
+        return;
+      }
+      mcpHelpers.setActiveWorkspace(launch.workspace.path);
+      void refresh(false, launch);
     });
-  }, [refresh]);
+
+    let fallbackTimer: number | null = null;
+    void mcpHelpers
+      .ensureConnected()
+      .then(() => {
+        fallbackTimer = window.setTimeout(() => {
+          if (!mcpLaunchReceivedRef.current) {
+            void refresh();
+          }
+        }, 650);
+      })
+      .catch((e) => {
+        notify(e instanceof Error ? e.message : String(e), 'err');
+        setLoading(false);
+      });
+
+    const unsubEvents = subscribeWorkspaceEvents(() => {
+      if (mcpLaunchReceivedRef.current) {
+        void refresh(true);
+      }
+    });
+
+    return () => {
+      if (fallbackTimer !== null) window.clearTimeout(fallbackTimer);
+      unsubCaps();
+      unsubLaunch();
+      unsubEvents();
+    };
+  }, [mcp, notify, refresh]);
 
   // 只读 WASM 会话存在未导出评论改动时，阻止手滑刷新/关页造成丢失
   useEffect(() => {
@@ -392,19 +583,19 @@ export function App() {
     return () => window.removeEventListener('beforeunload', onBeforeUnload);
   }, [standalone, hasUnsavedReadonlyComments]);
 
-  // 自动记忆临时分屏布局（防抖落盘 + 页面离开前同步刷盘，刷新不丢；standalone 模式零缓存跳过）
+  // 自动记忆临时分屏布局（防抖落盘 + 页面离开前同步刷盘，刷新不丢；standalone / mcp 模式零缓存跳过）
   useEffect(() => {
-    if (standalone) return;
+    if (standalone || mcp) return;
     const wsKey = layoutWorkspaceKeyRef.current;
     if (!wsKey || !splitTree) return;
     const timer = window.setTimeout(() => {
       saveTempLayout(wsKey, splitTree, activePaneId, activeLayoutId);
     }, 150);
     return () => window.clearTimeout(timer);
-  }, [standalone, splitTree, activePaneId, activeLayoutId]);
+  }, [standalone, mcp, splitTree, activePaneId, activeLayoutId]);
 
   useEffect(() => {
-    if (standalone) return;
+    if (standalone || mcp) return;
     const flushTempLayout = () => {
       const wsKey = layoutWorkspaceKeyRef.current;
       const cur = latestTempLayoutRef.current;
@@ -416,7 +607,7 @@ export function App() {
       window.removeEventListener('pagehide', flushTempLayout);
       window.removeEventListener('beforeunload', flushTempLayout);
     };
-  }, [standalone]);
+  }, [standalone, mcp]);
 
   useEffect(() => {
     if (bundle && !showWorkspaceHub) return;
@@ -519,17 +710,6 @@ export function App() {
     },
     [notify, t]
   );
-
-  useEffect(() => {
-    const onKeyDown = (ev: KeyboardEvent) => {
-      if (ev.key !== 'Escape') return;
-      const tag = (ev.target as HTMLElement | null)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-      setSelectedTarget(null);
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
 
   const handleOpenWorkbenchItem = useCallback(
     (kind: WorkbenchItemKind, targetId: string) => {
@@ -882,6 +1062,7 @@ export function App() {
       else if (ir.tables.some((t) => t.id === ref.diagram)) kind = 'table';
       else if (ir.docs.some((d) => d.id === ref.diagram)) kind = 'doc';
       else if ((ir.boards ?? []).some((b) => b.id === ref.diagram)) kind = 'board';
+      else if ((ir.uis ?? []).some((u) => u.id === ref.diagram)) kind = 'ui';
 
       if (!kind) {
         notify(t('toast.refNotFound', { diagram: ref.diagram }), 'err');
@@ -890,7 +1071,7 @@ export function App() {
 
       handleOpenWorkbenchItem(kind, ref.diagram);
       if (ref.element) {
-        if (kind === 'graph' || kind === 'er') {
+        if (kind === 'graph' || kind === 'er' || kind === 'ui') {
           setSelectedTarget({ kind: 'node', diagram: ref.diagram, id: ref.element });
           setFocusRequest((prev) => ({
             diagram: ref.diagram,
@@ -1012,6 +1193,21 @@ export function App() {
                 kind = 'sequence';
                 const st = seq.steps.find((s) => s.id === target.id);
                 if (st && !evalCondition(st.when, decisions)) isHiddenInClean = true;
+              } else {
+                const ui = (ir.uis ?? []).find((u) => u.id === target.diagram);
+                if (ui) {
+                  kind = 'ui';
+                  const hit = findUiElement(ui, target.id);
+                  if (hit?.type === 'screen' && !evalCondition(hit.screen.when, decisions)) {
+                    isHiddenInClean = true;
+                  } else if (
+                    hit?.type === 'node' &&
+                    (!evalCondition(hit.screen.when, decisions) ||
+                      !evalCondition(hit.node.when, decisions))
+                  ) {
+                    isHiddenInClean = true;
+                  }
+                }
               }
             }
           }
@@ -1022,7 +1218,7 @@ export function App() {
         }
         handleOpenWorkbenchItem(kind, target.diagram);
         setSelectedTarget(target);
-        if (kind === 'graph' || kind === 'er') {
+        if (kind === 'graph' || kind === 'er' || kind === 'ui') {
           setFocusRequest((prev) => ({
             diagram: target.diagram,
             kind: 'node',
@@ -1551,6 +1747,414 @@ export function App() {
     }
   };
 
+  const handleSendMcpHandoff = async () => {
+    if (!bundle || sendingMcpHandoff) return;
+    setSendingMcpHandoff(true);
+    try {
+      const prompt = buildAgentHandoffPrompt(bundle, locale, activeWorkspacePath);
+      await mcpHelpers.sendMessage(prompt);
+      notify(
+        t('mcp.sentToChat', {
+          comments: openCommentsCount,
+          issues: openIssuesCount,
+        })
+      );
+    } catch (e) {
+      notify(e instanceof Error ? e.message : String(e), 'err');
+    } finally {
+      setSendingMcpHandoff(false);
+    }
+  };
+
+  const handleRefreshMcp = async () => {
+    if (refreshingMcp) return;
+    setRefreshingMcp(true);
+    try {
+      await refresh(true);
+    } finally {
+      setRefreshingMcp(false);
+    }
+  };
+
+  const workspaceActive = Boolean(bundle && !showWorkspaceHub);
+  const hasModalOpen =
+    diagnosticsOpen ||
+    sourceDialog.open ||
+    saveLayoutDialog ||
+    openDialog ||
+    browserDialog.open ||
+    standaloneInitDialog ||
+    renameLayoutTarget !== null;
+  const canRefreshWorkspace =
+    !standalone ||
+    standaloneSource?.mode === 'fsa-rw' ||
+    standaloneSource?.mode === 'fsa-ro';
+
+  const handleToggleInspector = useCallback(() => {
+    setInspectorOpen((prev) => {
+      const next = !prev;
+      if (next && typeof window !== 'undefined' && window.innerWidth < 1280) {
+        setCommentsOpen(false);
+      }
+      return next;
+    });
+  }, []);
+
+  const handleToggleComments = useCallback(() => {
+    setCommentsOpen((prev) => {
+      const next = !prev;
+      if (next && typeof window !== 'undefined' && window.innerWidth < 1280) {
+        setInspectorOpen(false);
+      }
+      return next;
+    });
+  }, []);
+
+  const triggerRefreshWorkspaceRef = useRef<() => void>(() => {});
+  triggerRefreshWorkspaceRef.current = () => {
+    if (mcp) {
+      void handleRefreshMcp();
+    } else if (standalone) {
+      void handleRefreshStandaloneLocal();
+    } else {
+      void refresh(true);
+    }
+  };
+  const triggerRefreshWorkspace = useCallback(() => {
+    triggerRefreshWorkspaceRef.current();
+  }, []);
+
+  useShortcuts([
+    {
+      id: 'arch.clearSelection',
+      key: 'Escape',
+      group: t('shortcuts.groupNavigation'),
+      label: t('shortcuts.clearSelection'),
+      enabled: workspaceActive && !hasModalOpen && selectedTarget !== null,
+      allowInInput: false,
+      handler: () => setSelectedTarget(null),
+    },
+    {
+      id: 'arch.toggleSidebar',
+      key: 'b',
+      group: t('shortcuts.groupPanels'),
+      label: t('shortcuts.toggleSidebar'),
+      enabled: workspaceActive && !hasModalOpen,
+      allowInInput: false,
+      handler: () => setSidebarOpen((v) => !v),
+    },
+    {
+      id: 'arch.toggleInspector',
+      key: 'i',
+      group: t('shortcuts.groupPanels'),
+      label: t('shortcuts.toggleInspector'),
+      enabled: workspaceActive && !hasModalOpen,
+      allowInInput: false,
+      handler: handleToggleInspector,
+    },
+    {
+      id: 'arch.toggleComments',
+      key: 'c',
+      group: t('shortcuts.groupPanels'),
+      label: t('shortcuts.toggleComments'),
+      enabled: workspaceActive && !hasModalOpen,
+      allowInInput: false,
+      handler: handleToggleComments,
+    },
+    {
+      id: 'arch.refreshWorkspace',
+      key: 'r',
+      group: t('shortcuts.groupGeneral'),
+      label: t('shortcuts.refreshWorkspace'),
+      enabled: workspaceActive && !hasModalOpen && canRefreshWorkspace,
+      allowInInput: false,
+      handler: triggerRefreshWorkspace,
+    },
+    {
+      id: 'arch.canvasZoom',
+      key: 'Scroll',
+      docOnly: true,
+      group: t('shortcuts.groupNavigation'),
+      label: t('shortcuts.canvasZoom'),
+      displayKeys: [isMac ? '⌘' : 'Ctrl', t('shortcuts.keyScroll')],
+      enabled: workspaceActive,
+    },
+    {
+      id: 'arch.saveCommentEdit',
+      key: 'Enter',
+      mod: true,
+      docOnly: true,
+      group: t('shortcuts.groupEditing'),
+      label: t('shortcuts.saveCommentEdit'),
+      enabled: workspaceActive,
+    },
+  ]);
+
+  const domainCommandItems = useMemo<CommandItem[]>(() => {
+    const items: CommandItem[] = [];
+
+    if (workspaceActive && bundle) {
+      const { ir, state } = bundle;
+      const diagramGroup = t('palette.groupDiagrams');
+
+      for (const g of ir.graphs) {
+        items.push({
+          id: `diagram:graph:${g.id}`,
+          group: diagramGroup,
+          label: g.title,
+          description: `${t('palette.kindGraph')} · ${g.id}`,
+          keywords: ['graph', 'architecture', 'diagram', '图谱', '架构', g.id],
+          icon: <Graph size={15} aria-hidden="true" />,
+          onSelect: () => handleOpenWorkbenchItem('graph', g.id),
+        });
+      }
+      for (const s of ir.sequences) {
+        items.push({
+          id: `diagram:sequence:${s.id}`,
+          group: diagramGroup,
+          label: s.title,
+          description: `${t('palette.kindSequence')} · ${s.id}`,
+          keywords: ['sequence', 'flow', '时序', '流程', s.id],
+          icon: <FlowArrow size={15} aria-hidden="true" />,
+          onSelect: () => handleOpenWorkbenchItem('sequence', s.id),
+        });
+      }
+      for (const e of ir.ers) {
+        items.push({
+          id: `diagram:er:${e.id}`,
+          group: diagramGroup,
+          label: e.title,
+          description: `${t('palette.kindEr')} · ${e.id}`,
+          keywords: ['er', 'entity', 'schema', 'database', '数据模型', '实体', e.id],
+          icon: <Database size={15} aria-hidden="true" />,
+          onSelect: () => handleOpenWorkbenchItem('er', e.id),
+        });
+      }
+      for (const tl of ir.timelines) {
+        items.push({
+          id: `diagram:timeline:${tl.id}`,
+          group: diagramGroup,
+          label: tl.title,
+          description: `${t('palette.kindTimeline')} · ${tl.id}`,
+          keywords: ['timeline', 'roadmap', '时间轴', '路线图', tl.id],
+          icon: <Timer size={15} aria-hidden="true" />,
+          onSelect: () => handleOpenWorkbenchItem('timeline', tl.id),
+        });
+      }
+      for (const tb of ir.tables) {
+        items.push({
+          id: `diagram:table:${tb.id}`,
+          group: diagramGroup,
+          label: tb.title,
+          description: `${t('palette.kindTable')} · ${tb.id}`,
+          keywords: ['table', 'matrix', '表格', '矩阵', tb.id],
+          icon: <TableIcon size={15} aria-hidden="true" />,
+          onSelect: () => handleOpenWorkbenchItem('table', tb.id),
+        });
+      }
+      for (const doc of ir.docs) {
+        items.push({
+          id: `diagram:doc:${doc.id}`,
+          group: diagramGroup,
+          label: doc.title,
+          description: `${t('palette.kindDoc')} · ${doc.id}`,
+          keywords: ['doc', 'document', 'markdown', '文档', doc.id],
+          icon: <FileText size={15} aria-hidden="true" />,
+          onSelect: () => handleOpenWorkbenchItem('doc', doc.id),
+        });
+      }
+      for (const bd of ir.boards ?? []) {
+        items.push({
+          id: `diagram:board:${bd.id}`,
+          group: diagramGroup,
+          label: bd.title,
+          description: `${t('palette.kindBoard')} · ${bd.id}`,
+          keywords: ['board', 'kanban', 'issues', '看板', '问题', bd.id],
+          icon: <Kanban size={15} aria-hidden="true" />,
+          onSelect: () => handleOpenWorkbenchItem('board', bd.id),
+        });
+      }
+      for (const u of ir.uis ?? []) {
+        items.push({
+          id: `diagram:ui:${u.id}`,
+          group: diagramGroup,
+          label: u.title,
+          description: `${t('palette.kindUi')} · ${u.id}`,
+          keywords: ['ui', 'prototype', 'screen', 'wireframe', '界面', '原型', u.id],
+          icon: <Browsers size={15} aria-hidden="true" />,
+          onSelect: () => handleOpenWorkbenchItem('ui', u.id),
+        });
+      }
+      for (const v of ir.views) {
+        items.push({
+          id: `diagram:view:${v.id}`,
+          group: diagramGroup,
+          label: v.title,
+          description: `${t('palette.kindView')} · ${v.id}`,
+          keywords: ['view', 'layout', 'preset', 'split', '视图', '分屏', v.id],
+          icon: <Layout size={15} aria-hidden="true" />,
+          onSelect: () => handleOpenViewPreset(v),
+        });
+      }
+
+      if (ir.presets.length > 0) {
+        const presetGroup = t('palette.groupPresets');
+        for (const preset of ir.presets) {
+          const isActivePreset = state.activePreset === preset.name;
+          const presetSummary = Object.entries(preset.values)
+            .map(([k, v]) => `${k}=${String(v)}`)
+            .join(', ');
+          items.push({
+            id: `preset:${preset.name}`,
+            group: presetGroup,
+            label: preset.name,
+            description: isActivePreset
+              ? t('palette.activePresetDesc')
+              : presetSummary || t('palette.applyPresetDesc'),
+            keywords: [
+              'preset',
+              'decision',
+              'scenario',
+              '预设',
+              '决策',
+              preset.name,
+              ...Object.keys(preset.values),
+              ...Object.values(preset.values).map((v) => String(v)),
+            ],
+            icon: isActivePreset ? (
+              <Check size={15} weight="bold" aria-hidden="true" />
+            ) : (
+              <SlidersHorizontal size={15} aria-hidden="true" />
+            ),
+            onSelect: () => handleApplyPreset(preset),
+          });
+        }
+      }
+
+      const panelsGroup = t('shortcuts.groupPanels');
+      items.push(
+        {
+          id: 'arch.toggleSidebar',
+          group: panelsGroup,
+          label: t('shortcuts.toggleSidebar'),
+          keywords: ['sidebar', 'outline', 'panel', '侧栏', '大纲'],
+          icon: <SidebarSimple size={15} aria-hidden="true" />,
+          shortcutId: 'arch.toggleSidebar',
+          onSelect: () => setSidebarOpen((v) => !v),
+        },
+        {
+          id: 'arch.toggleInspector',
+          group: panelsGroup,
+          label: t('shortcuts.toggleInspector'),
+          keywords: ['inspector', 'details', 'properties', '检视', '详情'],
+          icon: <Info size={15} aria-hidden="true" />,
+          shortcutId: 'arch.toggleInspector',
+          onSelect: handleToggleInspector,
+        },
+        {
+          id: 'arch.toggleComments',
+          group: panelsGroup,
+          label: t('shortcuts.toggleComments'),
+          keywords: ['comments', 'review', 'notes', '评论', '批注'],
+          icon: <ChatCircleDots size={15} aria-hidden="true" />,
+          shortcutId: 'arch.toggleComments',
+          onSelect: handleToggleComments,
+        }
+      );
+
+      const workspaceGroup = t('palette.groupWorkspace');
+      if (canRefreshWorkspace) {
+        items.push({
+          id: 'arch.refreshWorkspace',
+          group: workspaceGroup,
+          label: t('shortcuts.refreshWorkspace'),
+          keywords: ['refresh', 'reload', 'recompile', '刷新', '重新编译'],
+          icon: <ArrowsClockwise size={15} aria-hidden="true" />,
+          shortcutId: 'arch.refreshWorkspace',
+          onSelect: triggerRefreshWorkspace,
+        });
+      }
+
+      const diagErrors = ir.diagnostics.filter((d) => d.severity === 'error').length;
+      const diagWarnings = ir.diagnostics.length - diagErrors;
+      items.push(
+        {
+          id: 'arch.openDiagnostics',
+          group: workspaceGroup,
+          label: t('palette.openDiagnostics'),
+          description: t('diagnostics.summary', { errors: diagErrors, warnings: diagWarnings }),
+          keywords: ['diagnostics', 'errors', 'warnings', 'compiler', '诊断', '警告', '错误'],
+          icon: <WarningCircle size={15} aria-hidden="true" />,
+          onSelect: () => {
+            setDiagnosticFilter('all');
+            setDiagnosticsOpen(true);
+          },
+        },
+        {
+          id: 'arch.switchWorkspace',
+          group: workspaceGroup,
+          label: t('palette.switchWorkspace'),
+          description: t('palette.switchWorkspaceDesc'),
+          keywords: ['workspace', 'project', 'hub', 'switch', 'open', '工作区', '切换项目'],
+          icon: <FolderOpen size={15} aria-hidden="true" />,
+          onSelect: () => {
+            setInspectorOpen(false);
+            setCommentsOpen(false);
+            setShowWorkspaceHub(true);
+          },
+        }
+      );
+    }
+
+    const prefsGroup = t('palette.groupPreferences');
+    items.push(
+      {
+        id: 'arch.toggleTheme',
+        group: prefsGroup,
+        label:
+          resolvedTheme === 'dark'
+            ? t('palette.toggleThemeToLight')
+            : t('palette.toggleThemeToDark'),
+        description: t('palette.toggleThemeDesc'),
+        keywords: ['theme', 'dark', 'light', 'appearance', '主题', '暗色', '亮色', '深色', '浅色'],
+        icon:
+          resolvedTheme === 'dark' ? (
+            <Sun size={15} aria-hidden="true" />
+          ) : (
+            <Moon size={15} aria-hidden="true" />
+          ),
+        onSelect: () => setThemePref(resolvedTheme === 'dark' ? 'light' : 'dark'),
+      },
+      {
+        id: 'arch.toggleLanguage',
+        group: prefsGroup,
+        label: t('palette.toggleLanguage'),
+        description: t('palette.toggleLanguageDesc'),
+        keywords: ['language', 'locale', 'i18n', 'english', 'chinese', '语言', '中英文'],
+        icon: <Translate size={15} aria-hidden="true" />,
+        onSelect: toggleLocale,
+      }
+    );
+
+    return items;
+  }, [
+    workspaceActive,
+    bundle,
+    canRefreshWorkspace,
+    resolvedTheme,
+    t,
+    handleOpenWorkbenchItem,
+    handleOpenViewPreset,
+    handleApplyPreset,
+    handleToggleInspector,
+    handleToggleComments,
+    triggerRefreshWorkspace,
+    setThemePref,
+    toggleLocale,
+  ]);
+
+  useCommandItems(domainCommandItems);
+
   const handleDownloadSkillMd = async () => {
     try {
       await downloadText(ARCH_SKILL_FILENAME, getArchSkillMarkdown(), 'text/markdown;charset=utf-8');
@@ -1821,6 +2425,27 @@ export function App() {
             onDeleteIssue={handleDeleteIssue}
           />
         ) : null;
+      } else if (effectiveKind === 'ui') {
+        const u = (ir.uis ?? []).find((x) => x.id === effectiveTargetId);
+        body = u ? (
+          <UiCanvas
+            key={`ui:${u.id}`}
+            ui={u}
+            ir={ir}
+            decisions={state.decisions}
+            renderMode={state.renderMode}
+            comments={comments.comments}
+            showResolved={showResolved}
+            selectedTarget={selectedTarget}
+            focusRequest={focusRequest}
+            onSelectTarget={handleSelectTarget}
+            onInspectTarget={handleInspectTarget}
+            onJumpRef={handleJumpRef}
+            onChangeDecision={handleChangeDecision}
+            onToggleRenderMode={handleToggleRenderMode}
+            onCopyText={handleCopyWithToast}
+          />
+        ) : null;
       }
       return wrapWithBreadcrumb(body);
     },
@@ -1928,6 +2553,7 @@ export function App() {
             {bundle && !showWorkspaceHub && (
               <IconTooltip
                 label={sidebarOpen ? t('header.collapseOutline') : t('header.expandOutline')}
+                shortcutId="arch.toggleSidebar"
               >
                 <button
                   type="button"
@@ -2119,11 +2745,58 @@ export function App() {
 
           {/* Right: Workspace Actions + Language Toggle */}
           <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
+            <IconTooltip
+              label={t('palette.triggerTooltip')}
+              shortcut={{ key: 'k', mod: true }}
+            >
+              <CommandPaletteTriggerButton
+                compact={mcp}
+                placeholder={t('palette.triggerPlaceholder')}
+                ariaLabel={t('palette.triggerAria', { key: shortcutPaletteKey })}
+              />
+            </IconTooltip>
+
             {bundle && !showWorkspaceHub && (
               <>
+                {mcp && (
+                  <>
+                    <IconTooltip label={t('mcp.refreshTooltip')} shortcutId="arch.refreshWorkspace">
+                      <button
+                        type="button"
+                        disabled={refreshingMcp}
+                        aria-busy={refreshingMcp}
+                        aria-label={t('common.refresh')}
+                        onClick={() => void handleRefreshMcp()}
+                        className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 transition-colors duration-150 hover:bg-slate-50 hover:text-slate-900 disabled:opacity-50 cursor-pointer"
+                      >
+                        <ArrowsClockwise
+                          size={15}
+                          className={refreshingMcp ? 'animate-spin text-blue-600' : undefined}
+                          aria-hidden="true"
+                        />
+                      </button>
+                    </IconTooltip>
+                    {mcpCaps.openLinks && mcpStudioUrl && (
+                      <IconTooltip label={t('mcp.openInStudioTooltip')}>
+                        <button
+                          type="button"
+                          aria-label={t('mcp.openInStudioTooltip')}
+                          onClick={() => void openExternalUrl(mcpHelpers.getStudioUrl() ?? mcpStudioUrl)}
+                          className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 transition-colors duration-150 hover:bg-slate-50 hover:text-slate-900 cursor-pointer"
+                        >
+                          <ArrowSquareOut size={15} aria-hidden="true" />
+                        </button>
+                      </IconTooltip>
+                    )}
+                  </>
+                )}
+
                 {standalone &&
                   (standaloneSource?.mode === 'fsa-rw' || standaloneSource?.mode === 'fsa-ro') && (
-                    <IconTooltip label={t('header.refreshLocalTooltip')}>
+                    <IconTooltip
+                      label={t('header.refreshLocalTooltip')}
+                      shortcutId="arch.refreshWorkspace"
+                    >
                       <button
                         type="button"
                         disabled={refreshingLocal}
@@ -2306,37 +2979,59 @@ export function App() {
                   </button>
                 </IconTooltip>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    setCommentsOpen((prev) => {
-                      const next = !prev;
-                      if (next && window.innerWidth < 1280) {
-                        setInspectorOpen(false);
-                      }
-                      return next;
-                    });
-                  }}
-                  aria-pressed={commentsOpen}
-                  className={[
-                    'relative inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-[13px] font-medium transition-colors duration-150 cursor-pointer',
-                    commentsOpen
-                      ? 'border-blue-200 bg-blue-50 text-blue-800'
-                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50',
-                  ].join(' ')}
+                <IconTooltip
+                  label={t('shortcuts.toggleInspector')}
+                  shortcutId="arch.toggleInspector"
                 >
-                  <ChatCircleDots
-                    size={15}
-                    weight={commentsOpen ? 'fill' : 'regular'}
-                    aria-hidden="true"
-                  />
-                  <span className="hidden sm:inline">{t('header.allComments')}</span>
-                  {openCommentsCount > 0 && (
-                    <span className="rounded-full bg-rose-50 px-1.5 py-0.2 text-[11px] font-semibold text-rose-700 tabular-nums">
-                      {openCommentsCount}
-                    </span>
-                  )}
-                </button>
+                  <button
+                    type="button"
+                    onClick={handleToggleInspector}
+                    aria-label={t('shortcuts.toggleInspector')}
+                    aria-pressed={inspectorOpen}
+                    className={[
+                      'inline-flex h-8 items-center gap-1.5 rounded-lg border px-2 text-[13px] font-medium transition-colors duration-150 cursor-pointer',
+                      inspectorOpen
+                        ? 'border-blue-200 bg-blue-50 text-blue-800'
+                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50',
+                    ].join(' ')}
+                  >
+                    <Info
+                      size={15}
+                      weight={inspectorOpen ? 'fill' : 'regular'}
+                      aria-hidden="true"
+                    />
+                    <span className="hidden xl:inline">{t('header.inspector')}</span>
+                  </button>
+                </IconTooltip>
+
+                <IconTooltip
+                  label={t('shortcuts.toggleComments')}
+                  shortcutId="arch.toggleComments"
+                >
+                  <button
+                    type="button"
+                    onClick={handleToggleComments}
+                    aria-pressed={commentsOpen}
+                    className={[
+                      'relative inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-[13px] font-medium transition-colors duration-150 cursor-pointer',
+                      commentsOpen
+                        ? 'border-blue-200 bg-blue-50 text-blue-800'
+                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50',
+                    ].join(' ')}
+                  >
+                    <ChatCircleDots
+                      size={15}
+                      weight={commentsOpen ? 'fill' : 'regular'}
+                      aria-hidden="true"
+                    />
+                    <span className="hidden sm:inline">{t('header.allComments')}</span>
+                    {openCommentsCount > 0 && (
+                      <span className="rounded-full bg-rose-50 px-1.5 py-0.2 text-[11px] font-semibold text-rose-700 tabular-nums">
+                        {openCommentsCount}
+                      </span>
+                    )}
+                  </button>
+                </IconTooltip>
 
                 <Menu.Root>
                   <Menu.Trigger
@@ -2431,6 +3126,35 @@ export function App() {
                   <Menu.Popup className="w-72 rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg">
                     {bundle && !showWorkspaceHub && (
                       <>
+                        {mcp && mcpCaps.message && (
+                          <Menu.Item
+                            disabled={sendingMcpHandoff}
+                            onClick={() => void handleSendMcpHandoff()}
+                            className="flex items-start gap-2.5 rounded-lg px-2.5 py-2 text-left text-slate-800 data-[highlighted]:bg-blue-50 cursor-pointer"
+                          >
+                            {sendingMcpHandoff ? (
+                              <CircleNotch
+                                size={15}
+                                className="mt-0.5 shrink-0 animate-spin text-blue-600"
+                                aria-hidden="true"
+                              />
+                            ) : (
+                              <PaperPlaneTilt
+                                size={15}
+                                className="mt-0.5 shrink-0 text-blue-600"
+                                aria-hidden="true"
+                              />
+                            )}
+                            <div className="min-w-0">
+                              <div className="text-[13px] font-medium text-blue-700">
+                                {sendingMcpHandoff ? t('mcp.sendingToChat') : t('mcp.sendToChatTitle')}
+                              </div>
+                              <div className="mt-0.5 text-[11.5px] text-slate-500">
+                                {t('mcp.sendToChatDesc')}
+                              </div>
+                            </div>
+                          </Menu.Item>
+                        )}
                         <Menu.Item
                           onClick={handleCopyAgentHandoff}
                           className="flex items-start gap-2.5 rounded-lg px-2.5 py-2 text-left text-slate-800 data-[highlighted]:bg-blue-50 cursor-pointer"
@@ -2483,6 +3207,16 @@ export function App() {
                 </Menu.Positioner>
               </Menu.Portal>
             </Menu.Root>
+
+            {/* Keyboard Shortcuts Trigger */}
+            <IconTooltip
+              label={t('shortcuts.modalTitle')}
+              shortcut={{ key: '/', mod: true }}
+            >
+              <ShortcutsTriggerButton
+                ariaLabel={t('shortcuts.triggerAria', { key: shortcutHelpKey })}
+              />
+            </IconTooltip>
 
             {/* Theme Switcher (Light / Dark / System) */}
             <Menu.Root>
@@ -3389,18 +4123,36 @@ export function App() {
 
 function IconTooltip({
   label,
+  shortcut,
+  shortcutId,
   children,
 }: {
   label: string;
+  shortcut?: string | readonly string[] | ShortcutSpec;
+  shortcutId?: string;
   children: React.ReactElement;
 }) {
+  const ctx = useShortcutContextOptional();
+  const isMac = ctx?.isMac ?? isMacPlatform();
+  const idKeys = useShortcutKeys(shortcutId);
+  const resolvedKeys =
+    shortcutId !== undefined
+      ? idKeys
+      : shortcut !== undefined
+        ? resolveShortcutKeys(shortcut, isMac)
+        : null;
+  const hasKeys = Boolean(resolvedKeys && resolvedKeys.length > 0);
+
   return (
     <Tooltip.Root>
       <Tooltip.Trigger render={children} />
       <Tooltip.Portal>
         <Tooltip.Positioner sideOffset={6} className="z-50">
-          <Tooltip.Popup className="rounded-lg bg-slate-900 px-2.5 py-1 text-[12px] font-medium text-white shadow-md">
-            {label}
+          <Tooltip.Popup className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-2.5 py-1 text-[12px] font-medium text-white shadow-md dark:border dark:border-slate-700">
+            <span>{label}</span>
+            {hasKeys && resolvedKeys && (
+              <ShortcutKeys keys={resolvedKeys} size="xs" variant="inverted" />
+            )}
           </Tooltip.Popup>
         </Tooltip.Positioner>
       </Tooltip.Portal>

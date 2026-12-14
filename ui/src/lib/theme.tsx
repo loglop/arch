@@ -1,4 +1,13 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useState,
+} from 'react';
+import { getMcpHostTheme, subscribeMcpHostTheme } from './mcpRuntime';
 
 export type ThemePreference = 'system' | 'light' | 'dark';
 export type ResolvedTheme = 'light' | 'dark';
@@ -19,41 +28,94 @@ const ThemeContext = createContext<ThemeContextValue>({
   setWorkspaceDefaultTheme: () => {},
 });
 
-function readStoredPreference(): ThemePreference | null {
+function readStoredPreference(): ThemePreference {
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (raw === 'light' || raw === 'dark' || raw === 'system') return raw;
   } catch {
     // 忽略沙盒存储不可用
   }
-  return null;
+  return 'system';
 }
 
 function getSystemTheme(): ResolvedTheme {
+  if (
+    import.meta.env.VITE_ARCH_MODE === 'mcp' ||
+    import.meta.env.VITE_ARCH_MODE === 'mcp-inline'
+  ) {
+    const hostTheme = getMcpHostTheme();
+    if (hostTheme) return hostTheme;
+  }
   if (typeof window === 'undefined' || !window.matchMedia) return 'light';
   return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
 }
 
+function applyResolvedTheme(resolvedTheme: ResolvedTheme) {
+  if (typeof document === 'undefined') return;
+  const root = document.documentElement;
+  root.dataset.theme = resolvedTheme;
+  root.classList.toggle('dark', resolvedTheme === 'dark');
+  root.style.colorScheme = resolvedTheme;
+}
+
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
-  const [hasExplicitPref, setHasExplicitPref] = useState<boolean>(() => readStoredPreference() !== null);
-  const [preference, setPreferenceState] = useState<ThemePreference>(
-    () => readStoredPreference() ?? 'system'
-  );
-  const [workspaceDefault, setWorkspaceDefault] = useState<ResolvedTheme | null>(null);
+  const [preference, setPreferenceState] = useState<ThemePreference>(() => readStoredPreference());
   const [systemTheme, setSystemTheme] = useState<ResolvedTheme>(() => getSystemTheme());
+
+  useEffect(() => {
+    if (
+      import.meta.env.VITE_ARCH_MODE !== 'mcp' &&
+      import.meta.env.VITE_ARCH_MODE !== 'mcp-inline'
+    ) {
+      return;
+    }
+    return subscribeMcpHostTheme((hostTheme) => {
+      setSystemTheme(hostTheme);
+    });
+  }, []);
 
   useEffect(() => {
     if (typeof window === 'undefined' || !window.matchMedia) return;
     const mq = window.matchMedia('(prefers-color-scheme: dark)');
-    const onChange = (ev: MediaQueryListEvent) => setSystemTheme(ev.matches ? 'dark' : 'light');
-    setSystemTheme(mq.matches ? 'dark' : 'light');
-    mq.addEventListener('change', onChange);
-    return () => mq.removeEventListener('change', onChange);
+    const syncSystem = () => setSystemTheme(mq.matches ? 'dark' : 'light');
+    const onMediaChange = (ev: MediaQueryListEvent) =>
+      setSystemTheme(ev.matches ? 'dark' : 'light');
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') syncSystem();
+    };
+    const onStorage = (ev: StorageEvent) => {
+      if (ev.key === STORAGE_KEY) {
+        setPreferenceState(readStoredPreference());
+      }
+    };
+
+    syncSystem();
+    if (typeof mq.addEventListener === 'function') {
+      mq.addEventListener('change', onMediaChange);
+    } else if (typeof mq.addListener === 'function') {
+      mq.addListener(onMediaChange);
+    }
+    window.addEventListener('focus', syncSystem);
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('storage', onStorage);
+
+    return () => {
+      if (typeof mq.removeEventListener === 'function') {
+        mq.removeEventListener('change', onMediaChange);
+      } else if (typeof mq.removeListener === 'function') {
+        mq.removeListener(onMediaChange);
+      }
+      window.removeEventListener('focus', syncSystem);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('storage', onStorage);
+    };
   }, []);
 
   const setPreference = useCallback((pref: ThemePreference) => {
-    setHasExplicitPref(true);
     setPreferenceState(pref);
+    if (pref === 'system') {
+      setSystemTheme(getSystemTheme());
+    }
     try {
       window.localStorage.setItem(STORAGE_KEY, pref);
     } catch {
@@ -61,27 +123,13 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
-  const setWorkspaceDefaultTheme = useCallback((theme?: string | null) => {
-    if (theme === 'dark' || theme === 'light') {
-      setWorkspaceDefault(theme);
-    } else {
-      setWorkspaceDefault(null);
-    }
-  }, []);
+  // Workspace `theme:` metadata does not override user/default `system` OS theme following.
+  const setWorkspaceDefaultTheme = useCallback((_theme?: string | null) => {}, []);
 
-  const resolvedTheme: ResolvedTheme = useMemo(() => {
-    if (hasExplicitPref) {
-      return preference === 'system' ? systemTheme : preference;
-    }
-    if (workspaceDefault) return workspaceDefault;
-    return preference === 'system' ? systemTheme : preference;
-  }, [hasExplicitPref, preference, systemTheme, workspaceDefault]);
+  const resolvedTheme: ResolvedTheme = preference === 'system' ? systemTheme : preference;
 
-  useEffect(() => {
-    const root = document.documentElement;
-    root.dataset.theme = resolvedTheme;
-    root.classList.toggle('dark', resolvedTheme === 'dark');
-    root.style.colorScheme = resolvedTheme;
+  useLayoutEffect(() => {
+    applyResolvedTheme(resolvedTheme);
   }, [resolvedTheme]);
 
   const value = useMemo<ThemeContextValue>(

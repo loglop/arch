@@ -2,6 +2,7 @@ pub mod lexer;
 pub mod parser;
 pub mod parser_diagrams;
 pub mod parser_helpers;
+pub mod parser_ui;
 pub mod validate;
 
 #[cfg(feature = "fs")]
@@ -552,5 +553,391 @@ doc d "错误文档" {
         let bad = compile_sources("/tmp/code_anchors_bad", &[("bad.arch".into(), bad_src.into())]);
         assert!(bad.diagnostics.iter().any(|d| d.severity == "warning" && d.message.contains("unknown repo alias 'missing'")));
         assert!(bad.diagnostics.iter().any(|d| d.severity == "error" && d.message.contains("end line (10) must be >= start line (50)")));
+    }
+
+    #[test]
+    fn compiles_multi_screen_ui_dsl_with_all_primitives_choices_table_media_code_and_view() {
+        let src = r#"
+workspace "UI 原型测试" {
+  asset imgs: "assets"
+  repo web: "acme/storefront"
+  badge 新开发 { color: red, weight: 3 }
+  badge 复用   { color: green, weight: 0 }
+}
+
+decision pay_mode "支付模式" {
+  default: unified
+  options {
+    unified "统一收单"
+    split   "多主体分账"
+  }
+}
+
+graph order_flow "订单流程" {
+  N1 "创建订单" [新开发]
+}
+
+ui order_console "订单工作台" {
+  screen list_page "订单列表" [新开发] {
+    device: desktop
+    note: "主列表页，关联 @code(\"web:src/pages/OrderList.tsx:1-60\")"
+    link: [@order_flow#N1]
+    code: ["web:src/pages/OrderList.tsx:1-60"]
+
+    header {
+      heading "订单管理"
+      badge "Beta" { variant: info }
+      row(gap: 8, align: center) {
+        search q_input "搜索订单号" { placeholder: "输入 ORD-..." }
+        button #create_btn "新建订单" [新开发] {
+          variant: primary
+          size: md
+          icon: plus
+          go: #create_modal
+          code: ["web:src/components/CreateBtn.tsx:10-25"]
+        }
+      }
+    }
+
+    row(cols: "220px 1fr", gap: 16) {
+      sidebar {
+        nav main_nav ["概览", "订单", "对账"] [复用] {
+          active: "订单"
+        }
+        divider
+        avatar "王五" { sub: "运营负责人" }
+      }
+
+      main {
+        breadcrumb ["首页", "订单管理"]
+        grid(3, gap: 12) {
+          stat "今日订单" "1,284" { sub: "+12.4%", variant: success }
+          stat "待审核" { value: "23", variant: warning }
+          stat "异常单" { value: "4", variant: danger, go: @order_flow#N1 }
+        }
+
+        choice pay_mode {
+          option unified {
+            alert unified_tip "当前为统一收单模式" { variant: info }
+          }
+          option split {
+            alert split_tip "当前为多主体分账模式" { variant: warning }
+          }
+        }
+
+        tabs order_tabs {
+          active: all_tab
+          tab all_tab "全部订单" {
+            table orders_tbl "订单明细" {
+              columns: [订单号, 客户名称, 金额, 状态]
+              | --- | --- | --- | --- |
+              | ORD-001 | 张三 | ¥1,280 | 已完成 |
+              | ORD-002 | 李四 | ¥640   | 待支付 |
+            }
+            pagination "1 / 12" { value: "1" }
+          }
+          tab empty_tab "草稿箱" {
+            empty "暂无草稿" { sub: "点击右上角新建订单" }
+            skeleton { size: lg }
+          }
+        }
+
+        section "附件与预览" {
+          image hero_img "流程预览" {
+            img: @img(imgs, "wireframe.png")
+          }
+          list ["自动对账已开启", "T+1 结算"]
+        }
+      }
+    }
+
+    footer {
+      text "Arch Studio UI Blueprint" { size: sm }
+    }
+  }
+
+  screen create_modal "新建订单" {
+    device: modal
+    card form_card "订单表单" {
+      col(gap: 12) {
+        input(required, size: md) customer_name "客户名称" { placeholder: "请输入客户名" }
+        textarea remark "备注" { placeholder: "可选填写" }
+        select pay_channel "支付渠道" ["微信", "支付宝"] { active: "微信" }
+        radio invoice_type "发票类型" { options: ["个人", "企业"], active: "企业" }
+        switch auto_confirm "自动确认" { checked: true }
+        checkbox agree_terms "同意服务协议" { required, checked: false }
+        row(gap: 8, align: end) {
+          button "取消" { variant: ghost, go: #list_page }
+          button "提交" { variant: primary, disabled: false, go: #detail_drawer }
+        }
+      }
+    }
+  }
+
+  screen detail_drawer "订单详情抽屉" {
+    device: drawer
+    when (pay_mode == split) {
+      card split_card "分账明细" {
+        text "展示多主体分账比例"
+      }
+    } else {
+      card unified_card "收单明细" {
+        text "展示统一收单流水"
+      }
+    }
+  }
+}
+
+view main_view "主视图" {
+  pin_decisions: [pay_mode]
+  layout: grid(cols: "1fr 1fr", gap: 16) {
+    panel ui(order_console) { at: [1, 1], tabs: [graph(order_flow)] }
+    panel graph(order_flow) { at: [1, 2], tabs: [ui(order_console)] }
+  }
+}
+"#;
+        let ir = compile_sources("/tmp/ui-full-test", &[("workspace.arch".into(), src.into())]);
+        assert!(
+            ir.diagnostics.is_empty(),
+            "Expected zero diagnostics, got: {:?}",
+            ir.diagnostics
+        );
+        assert_eq!(ir.uis.len(), 1);
+        let ui = &ir.uis[0];
+        assert_eq!(ui.id, "order_console");
+        assert_eq!(ui.screens.len(), 3);
+        assert_eq!(ui.screens[0].device, "desktop");
+        assert_eq!(ui.screens[1].device, "modal");
+        assert_eq!(ui.screens[2].device, "drawer");
+        assert_eq!(ui.screens[0].code_refs.len(), 1);
+        assert_eq!(
+            ui.screens[0].code_refs[0].url.as_deref(),
+            Some("https://github.com/acme/storefront/blob/main/src/pages/OrderList.tsx#L1-L60")
+        );
+
+        // Choices registered with screen scope
+        assert_eq!(ui.choices.len(), 1);
+        assert_eq!(ui.choices[0].decision, "pay_mode");
+        assert_eq!(ui.choices[0].screen.as_deref(), Some("list_page"));
+        assert_eq!(ui.choices[0].options, vec!["unified", "split"]);
+
+        // Explicit vs auto-generated IDs
+        let create_btn = ui.find_node("create_btn").expect("create_btn node");
+        assert!(create_btn.explicit_id);
+        assert_eq!(create_btn.variant.as_deref(), Some("primary"));
+        assert_eq!(create_btn.go.as_ref().unwrap().diagram, "order_console");
+        assert_eq!(
+            create_btn.go.as_ref().unwrap().element.as_deref(),
+            Some("create_modal")
+        );
+        assert_eq!(create_btn.code_refs.len(), 1);
+
+        let main_nav = ui.find_node("main_nav").expect("main_nav node");
+        assert_eq!(main_nav.items, vec!["概览", "订单", "对账"]);
+        assert_eq!(main_nav.badges, vec!["复用"]);
+        assert_eq!(main_nav.active.as_deref(), Some("订单"));
+
+        let tbl = ui.find_node("orders_tbl").expect("orders_tbl node");
+        let tbl_data = tbl.table.as_ref().expect("table data");
+        assert_eq!(tbl_data.columns, vec!["订单号", "客户名称", "金额", "状态"]);
+        assert_eq!(tbl_data.rows.len(), 2);
+        assert_eq!(tbl_data.rows[0], vec!["ORD-001", "张三", "¥1,280", "已完成"]);
+
+        let customer_name = ui.find_node("customer_name").expect("customer_name input");
+        assert!(customer_name.required);
+        assert_eq!(customer_name.size.as_deref(), Some("md"));
+
+        let agree = ui.find_node("agree_terms").expect("agree_terms checkbox");
+        assert!(agree.required);
+        assert!(!agree.checked);
+
+        let auto_confirm = ui.find_node("auto_confirm").expect("auto_confirm switch");
+        assert!(auto_confirm.checked);
+
+        let pay_channel = ui.find_node("pay_channel").expect("pay_channel select");
+        assert_eq!(pay_channel.items, vec!["微信", "支付宝"]);
+
+        // Auto-generated node IDs have explicit_id == false
+        let mut auto_count = 0usize;
+        ui.visit_nodes(&mut |n| {
+            if !n.explicit_id {
+                auto_count += 1;
+                assert!(n.id.starts_with(&format!("n_{}_", n.kind)));
+            }
+        });
+        assert!(auto_count > 5);
+
+        // `when` + `else` inside detail_drawer
+        let split_card = ui.find_node("split_card").expect("split_card");
+        let unified_card = ui.find_node("unified_card").expect("unified_card");
+        assert!(split_card.when.is_some());
+        assert!(matches!(
+            unified_card.when,
+            Some(arch_ir::ConditionExpr::Not { .. })
+        ));
+    }
+
+    #[test]
+    fn compiles_single_screen_ui_shorthand_with_top_level_choice() {
+        let src = r#"
+decision auth "登录方式" {
+  options {
+    pwd "密码"
+    otp "验证码"
+  }
+}
+
+ui login_mobile "移动端登录" {
+  device: mobile
+  note: "单屏简写自动包装为 default 屏幕"
+  heading "欢迎回来"
+  input phone "手机号" { placeholder: "请输入手机号", required: true }
+  choice auth {
+    option pwd {
+      input pwd_in "密码" { placeholder: "输入密码" }
+    }
+    option otp {
+      input otp_in "验证码" { placeholder: "6位短信码" }
+    }
+  }
+  button "立即登录" { variant: primary }
+}
+"#;
+        let ir = compile_sources("/tmp/ui-shorthand", &[("main.arch".into(), src.into())]);
+        assert!(
+            ir.diagnostics.is_empty(),
+            "Expected zero diagnostics, got: {:?}",
+            ir.diagnostics
+        );
+        assert_eq!(ir.uis.len(), 1);
+        let ui = &ir.uis[0];
+        assert_eq!(ui.screens.len(), 1);
+        let scr = &ui.screens[0];
+        assert_eq!(scr.id, "default");
+        assert_eq!(scr.title, "移动端登录");
+        assert_eq!(scr.device, "mobile");
+        assert_eq!(scr.note.as_deref(), Some("单屏简写自动包装为 default 屏幕"));
+        assert_eq!(scr.children.len(), 5);
+        assert_eq!(ui.choices.len(), 1);
+        assert_eq!(ui.choices[0].screen.as_deref(), Some("default"));
+        assert_eq!(ui.choices[0].options, vec!["pwd", "otp"]);
+    }
+
+    #[test]
+    fn validates_ui_diagnostics_for_device_ids_choices_go_table_media_and_view() {
+        let src = r#"
+decision mode "模式" {
+  options {
+    A "A"
+    B "B"
+  }
+}
+
+graph g1 "普通流程图" {
+  N1 "步骤"
+}
+
+ui bad_ui "校验测试" {
+  screen s1 "屏幕一" {
+    device: smartwatch
+    button dup_id "按钮一" { go: #no_such_screen }
+    button dup_id "按钮二" { go: @no_such_diagram }
+    image bad_img { img: @img(missing_mount, "pic.png") }
+    table bad_tbl {
+      columns: [列1, 列2, 列3]
+      | 只有两列 | 值2 |
+    }
+    choice mode {
+      option A {
+        text "仅 A"
+      }
+      option Z {
+        text "未知选项"
+      }
+    }
+    when (unknown_dec == X) {
+      text "未知决策"
+    }
+  }
+}
+
+view v1 "视图校验" {
+  layout: grid(cols: "1fr") {
+    panel ui(g1) { at: [1, 1] }
+  }
+}
+"#;
+        let ir = compile_sources("/tmp/ui-bad", &[("bad.arch".into(), src.into())]);
+        assert!(ir.has_errors());
+        assert!(
+            ir.diagnostics
+                .iter()
+                .any(|d| d.severity == "warning" && d.message.contains("unknown device 'smartwatch'")),
+            "expected unknown device warning, got: {:?}",
+            ir.diagnostics
+        );
+        assert!(
+            ir.diagnostics
+                .iter()
+                .any(|d| d.severity == "warning" && d.message.contains("Duplicate explicit node ID 'dup_id'")),
+            "expected duplicate explicit node ID warning, got: {:?}",
+            ir.diagnostics
+        );
+        assert!(
+            ir.diagnostics
+                .iter()
+                .any(|d| d.severity == "warning" && d.message.contains("go target '#no_such_screen'")),
+            "expected invalid local go warning, got: {:?}",
+            ir.diagnostics
+        );
+        assert!(
+            ir.diagnostics
+                .iter()
+                .any(|d| d.severity == "warning" && d.message.contains("Reference '@no_such_diagram'")),
+            "expected invalid cross-diagram go warning, got: {:?}",
+            ir.diagnostics
+        );
+        assert!(
+            ir.diagnostics
+                .iter()
+                .any(|d| d.severity == "error" && d.message.contains("undeclared asset mount 'missing_mount'")),
+            "expected undeclared asset mount error, got: {:?}",
+            ir.diagnostics
+        );
+        assert!(
+            ir.diagnostics
+                .iter()
+                .any(|d| d.severity == "error" && d.message.contains("bad_tbl") && d.message.contains("expected 3 column(s)")),
+            "expected table column mismatch error, got: {:?}",
+            ir.diagnostics
+        );
+        assert!(
+            ir.diagnostics
+                .iter()
+                .any(|d| d.severity == "error" && d.message.contains("uses unknown option 'Z'")),
+            "expected unknown choice option error, got: {:?}",
+            ir.diagnostics
+        );
+        assert!(
+            ir.diagnostics
+                .iter()
+                .any(|d| d.severity == "warning" && d.message.contains("missing option(s) [B]")),
+            "expected missing choice option warning, got: {:?}",
+            ir.diagnostics
+        );
+        assert!(
+            ir.diagnostics
+                .iter()
+                .any(|d| d.severity == "error" && d.message.contains("unknown decision 'unknown_dec'")),
+            "expected unknown decision in when error, got: {:?}",
+            ir.diagnostics
+        );
+        assert!(
+            ir.diagnostics
+                .iter()
+                .any(|d| d.severity == "error" && d.message.contains("panel 'ui(g1)' does not refer to a ui diagram")),
+            "expected view panel ui kind mismatch error, got: {:?}",
+            ir.diagnostics
+        );
     }
 }

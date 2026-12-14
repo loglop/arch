@@ -7,6 +7,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ArrowSquareOut,
+  Browsers,
   CaretRight,
   Columns,
   Copy,
@@ -295,6 +296,25 @@ export function StudioSidebar({
                   contextMenuItems={buildItemContextMenu('sequence', s.id)}
                   onClick={() => {
                     onOpenItem('sequence', s.id);
+                    onCloseMobile();
+                  }}
+                />
+              ))}
+            </OutlineGroup>
+          )}
+
+          {(ir.uis?.length ?? 0) > 0 && (
+            <OutlineGroup title={t('sidebar.groupUi')}>
+              {(ir.uis ?? []).map((u) => (
+                <OutlineRow
+                  key={`ui-${u.id}`}
+                  active={isActive('ui', u.id)}
+                  opened={isOpen('ui', u.id)}
+                  icon={<Browsers size={15} aria-hidden="true" />}
+                  label={u.title}
+                  contextMenuItems={buildItemContextMenu('ui', u.id)}
+                  onClick={() => {
+                    onOpenItem('ui', u.id);
                     onCloseMobile();
                   }}
                 />

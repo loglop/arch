@@ -1,9 +1,8 @@
-mod dsl_help;
 mod http_server;
 mod query;
 
 use anyhow::Result;
-use arch_app::AppDispatcher;
+use arch_app::{dsl_help, AppDispatcher};
 use arch_assets::{arch_skill_markdown, arch_skill_zip_bytes, scaffold_starter_workspace};
 use arch_compiler::compile_workspace_dir;
 use arch_ir::RefTarget;
@@ -28,7 +27,7 @@ use std::path::PathBuf;
 const ROOT_AFTER_HELP: &str = "\
 ARCHDSL QUICK HELP (FOR AGENTS WITHOUT SOURCE CONTEXT):
   arch dsl --list              List all built-in ArchDSL reference topics
-  arch dsl <topic>             Inspect one topic (e.g. code, choice, graph, layout, er, timeline, workflow)
+  arch dsl <topic>             Inspect one topic (e.g. code, choice, graph, layout, er, timeline, ui, workflow)
   arch dsl                     Print the complete ArchDSL syntax & best-practice manual
   arch dsl --json [topic]      Output structured JSON reference for programmatic consumption
   arch skill install           Install the built-in Agent SKILL.md into .agents/skills/arch/
@@ -82,9 +81,9 @@ enum Commands {
         #[arg(long)]
         auto_close_ms: Option<u64>,
     },
-    /// Start self-contained HTTP/SSE server for reverse-proxy or browser access
+    /// Start self-contained HTTP/SSE + MCP server for reverse-proxy, MCP gateways, or browser access
     #[command(
-        after_long_help = "EXAMPLES:\n  arch serve --host 127.0.0.1 --port 4180 --workspace ./my-arch"
+        after_long_help = "ENDPOINTS:\n  POST /mcp         Stateless JSON-RPC 2.0 MCP endpoint (arch_dsl, arch_check, arch_preview -> ui://arch/preview.html, arch_inline -> ui://arch/inline.html)\n  /api/*            Studio REST & SSE API\n  /*                Embedded Arch Studio Web UI\n\nEXAMPLES:\n  arch serve --host 127.0.0.1 --port 4180 --workspace ./my-arch\n  arch serve --unix-socket /tmp/arch.sock"
     )]
     Serve {
         /// Bind host address
@@ -100,10 +99,19 @@ enum Commands {
         #[arg(long)]
         workspace: Option<PathBuf>,
     },
+    /// Run stateless/stateful JSON-RPC 2.0 MCP server over stdio (exposes arch_dsl, arch_check, arch_preview, arch_inline & ui://arch/{preview,inline}.html)
+    #[command(
+        after_long_help = "EXAMPLES:\n  arch mcp\n  arch mcp --workspace ./my-arch"
+    )]
+    Mcp {
+        /// Optional default ArchDSL workspace directory when arch_preview omits workspace
+        #[arg(long)]
+        workspace: Option<PathBuf>,
+    },
     /// Query built-in ArchDSL syntax manual, modeling rules, and Agent workflow (no source context required)
     #[command(
         aliases = ["syntax", "guide"],
-        after_long_help = "EXAMPLES:\n  arch dsl --list\n  arch dsl code\n  arch dsl choice\n  arch dsl graph\n  arch dsl workflow\n  arch dsl --json layout"
+        after_long_help = "EXAMPLES:\n  arch dsl --list\n  arch dsl code\n  arch dsl choice\n  arch dsl graph\n  arch dsl ui\n  arch dsl workflow\n  arch dsl --json layout"
     )]
     Dsl {
         /// Topic id, alias, or keyword (omit to print full reference; use --list to browse topics)
@@ -115,9 +123,9 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
-    /// Compile and statically validate all .arch files in a workspace (exits non-zero on errors)
+    /// Compile and statically validate all .arch files in a workspace across all 8 view types (exits non-zero on errors)
     #[command(
-        after_long_help = "CHECKS PERFORMED:\n  - Lexing & recursive-descent parsing across all .arch files (workspace.arch loaded first)\n  - Decision / preset / option symbol validation\n  - Branch-as-Node enforcement (disallows inline node `when` overrides; warns on missing `choice` options or merged `in`/`||` nodes)\n  - Edge endpoint and cross-diagram `@diagram#element` reference checks\n\nEXAMPLES:\n  arch check ./my-arch --json"
+        after_long_help = "CHECKS PERFORMED:\n  - Lexing & recursive-descent parsing across all .arch files (workspace.arch loaded first)\n  - All 8 view types: graph, sequence, er, timeline, table, doc, board, ui\n  - Decision / preset / option symbol validation\n  - Branch-as-Node enforcement (disallows inline node `when` overrides; warns on missing `choice` options or merged `in`/`||` nodes)\n  - Edge endpoint, UI `go` / `device` / embedded table, and cross-diagram `@diagram#element` reference checks\n\nEXAMPLES:\n  arch check ./my-arch --json"
     )]
     Check {
         /// Path to the ArchDSL workspace directory
@@ -139,7 +147,7 @@ enum Commands {
         /// Only include resolved comments
         #[arg(long)]
         resolved: bool,
-        /// Filter by comma-separated diagram / table / doc / decision IDs
+        /// Filter by comma-separated diagram / table / doc / ui / decision IDs
         #[arg(long)]
         diagram: Option<String>,
         /// Filter by target element / row / block ID substring
@@ -517,6 +525,7 @@ enum IssuesAction {
 
 fn main() -> Result<()> {
     tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
                 .unwrap_or_else(|_| "arch=info".into()),
@@ -659,6 +668,12 @@ async fn run_async_command(data_dir: PathBuf, cmd: Commands) -> Result<()> {
             }
             Ok(())
         }
+        Commands::Mcp { workspace } => {
+            let resolved_ws = workspace.and_then(|p| fs::canonicalize(p).ok());
+            let dispatcher = AppDispatcher::new(data_dir, resolved_ws.clone());
+            let mut session = arch_app::mcp::McpServerSession::new(dispatcher, resolved_ws);
+            session.run_stdio().await
+        }
         Commands::Check { dir, json } => {
             let ir = compile_workspace_dir(&dir)?;
             if json {
@@ -676,18 +691,20 @@ async fn run_async_command(data_dir: PathBuf, cmd: Commands) -> Result<()> {
                         "tables": ir.tables.len(),
                         "docs": ir.docs.len(),
                         "boards": ir.boards.len(),
+                        "uis": ir.uis.len(),
                         "views": ir.views.len(),
                         "diagnostics": ir.diagnostics,
                     }))?
                 );
             } else {
                 println!(
-                    "[arch check] {} — {} files, {} decisions, {} graphs, {} tables, {} diagnostics",
+                    "[arch check] {} — {} files, {} decisions, {} graphs, {} tables, {} uis, {} diagnostics",
                     ir.meta.title,
                     ir.files.len(),
                     ir.decisions.len(),
                     ir.graphs.len(),
                     ir.tables.len(),
+                    ir.uis.len(),
                     ir.diagnostics.len()
                 );
                 for d in &ir.diagnostics {

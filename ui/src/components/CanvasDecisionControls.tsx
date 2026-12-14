@@ -321,6 +321,7 @@ export function GraphCanvasOverlay({
   comments,
   showResolved = false,
   resolvedCommentsCount = 0,
+  embedded = false,
   onChangeDecision,
   onApplyPreset,
   onToggleRenderMode,
@@ -336,6 +337,7 @@ export function GraphCanvasOverlay({
   comments?: CommentEntry[];
   showResolved?: boolean;
   resolvedCommentsCount?: number;
+  embedded?: boolean;
   onChangeDecision: (id: string, value: DecisionValue) => void;
   onApplyPreset: (preset: PresetDef) => void;
   onToggleRenderMode: (mode: 'ghost' | 'clean') => void;
@@ -353,7 +355,10 @@ export function GraphCanvasOverlay({
   return (
     <div
       onPointerDown={(e) => e.stopPropagation()}
-      className="nodrag nopan absolute top-3 right-3 z-20 flex flex-wrap items-center justify-end gap-1.5 rounded-xl border border-slate-200/90 bg-white/95 p-1.5 shadow-sm backdrop-blur-xs"
+      className={[
+        'nodrag nopan pointer-events-auto flex flex-wrap items-center justify-end gap-1.5 rounded-xl border border-slate-200/90 bg-white/95 p-1.5 shadow-sm backdrop-blur-xs',
+        embedded ? 'ml-auto' : 'absolute top-3 right-3 z-20',
+      ].join(' ')}
     >
       {hasDecisions && presets.length > 0 && (
         <Menu.Root>

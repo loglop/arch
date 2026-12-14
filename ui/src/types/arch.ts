@@ -352,6 +352,19 @@ export interface DocIr {
   blocks: DocBlockIr[];
 }
 
+export interface ViewTabRef {
+  kind: 'graph' | 'timeline' | 'er' | 'sequence' | 'table' | 'doc' | 'board' | 'ui' | string;
+  targetId: string;
+}
+
+export interface ViewPanelIr {
+  kind: 'graph' | 'timeline' | 'er' | 'sequence' | 'table' | 'doc' | 'board' | 'ui' | string;
+  targetId: string;
+  tabs: ViewTabRef[];
+  at?: [number, number] | null;
+  span?: [number, number] | null;
+}
+
 export interface ViewIr {
   id: string;
   title: string;
@@ -361,13 +374,7 @@ export interface ViewIr {
   gridCols?: string | null;
   gridRows?: string | null;
   gap?: number | null;
-  panels: {
-    kind: string;
-    targetId: string;
-    tabs: { kind: string; targetId: string }[];
-    at?: [number, number] | null;
-    span?: [number, number] | null;
-  }[];
+  panels: ViewPanelIr[];
 }
 
 export interface BoardColumnIr {
@@ -425,6 +432,76 @@ export interface IssuesStore {
   issues: IssueEntry[];
 }
 
+export interface UiChoiceGroupIr {
+  id: string;
+  decision: string;
+  screen?: string | null;
+  options: string[];
+  span?: SourceSpan | null;
+}
+
+export interface UiTableDataIr {
+  columns: string[];
+  rows: string[][];
+}
+
+export interface UiNodeIr {
+  id: string;
+  explicitId?: boolean;
+  kind: string;
+  label?: string | null;
+  value?: string | null;
+  sub?: string | null;
+  variant?: string | null;
+  size?: string | null;
+  cols?: string | null;
+  gap?: number | null;
+  spanCols?: number | null;
+  align?: string | null;
+  placeholder?: string | null;
+  required?: boolean;
+  checked?: boolean;
+  disabled?: boolean;
+  active?: string | null;
+  icon?: string | null;
+  items: string[];
+  table?: UiTableDataIr | null;
+  media?: MediaRefIr | null;
+  go?: RefTarget | null;
+  badges: string[];
+  note?: string | null;
+  links: RefTarget[];
+  code: string[];
+  codeRefs?: CodeAnchorIr[];
+  when?: ConditionExpr | null;
+  choice?: NodeChoiceMeta | null;
+  children: UiNodeIr[];
+  span?: SourceSpan | null;
+}
+
+export interface UiScreenIr {
+  id: string;
+  title: string;
+  device: 'desktop' | 'tablet' | 'mobile' | 'modal' | 'drawer' | string;
+  badges: string[];
+  note?: string | null;
+  links: RefTarget[];
+  code: string[];
+  codeRefs?: CodeAnchorIr[];
+  when?: ConditionExpr | null;
+  choice?: NodeChoiceMeta | null;
+  children: UiNodeIr[];
+  span?: SourceSpan | null;
+}
+
+export interface UiIr {
+  id: string;
+  title: string;
+  screens: UiScreenIr[];
+  choices: UiChoiceGroupIr[];
+  span?: SourceSpan | null;
+}
+
 export interface WorkspaceIr {
   workspaceDir: string;
   hash: string;
@@ -446,6 +523,7 @@ export interface WorkspaceIr {
   tables: TableIr[];
   docs: DocIr[];
   boards?: BoardIr[];
+  uis?: UiIr[];
   views: ViewIr[];
   diagnostics: Diagnostic[];
   files: { relPath: string; bytes: number; lines: number }[];

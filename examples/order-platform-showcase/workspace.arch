@@ -93,7 +93,7 @@ view arch_overview "架构评审主控屏" {
   layout: grid(cols: "3fr 2fr", rows: "1fr", gap: 12) {
     panel graph(checkout_flow) {
       at: [1, 1]
-      tabs: [graph(batch_dag), timeline(daily_schedule), sequence(checkout_seq), er(er_model)]
+      tabs: [graph(batch_dag), timeline(daily_schedule), sequence(checkout_seq), er(er_model), ui(order_console)]
     }
     panel table(task_catalog) {
       at: [1, 2]

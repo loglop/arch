@@ -1,0 +1,290 @@
+// ============================================================================
+// 05: 交互式 UI/UX 原型线框图（覆盖 desktop / drawer / modal / mobile 四端屏、
+//     choice payment_mode 分支对比、内嵌表格、go 跳转浮层、@img 图标与代码锚点）
+// ============================================================================
+
+ui order_console "订单与履约控制台 UI 原型" {
+  screen workbench "订单履约工作台" [微调] {
+    device: desktop
+    note: "主运营台，联动 @checkout_flow#N_ORD 与 @er_model#orders；切换「支付清算模式」可实时对比统一收单与多主体分账的界面差异。"
+    link: [@checkout_flow#N_ORD, @er_model#orders, @task_catalog#T_ORD]
+    code: ["core:web-console/src/pages/OrderWorkbench.tsx:1-148"]
+
+    header {
+      row(gap: 10, align: center) {
+        image brand_icon @img(media, "service-icons.svg", crop: [0, 0, 32, 32], scale: 1) {
+          size: sm
+        }
+        heading "订单与履约控制台"
+        badge "v2 演进原型"
+      }
+      row(gap: 8, align: center) {
+        search order_search {
+          placeholder: "搜索订单号 / 买家 / 物流单号"
+        }
+        button mobile_preview_btn "移动端视图" {
+          variant: ghost
+          go: #mobile_fulfillment
+        }
+        button create_order_btn "新建订单" [新开发] {
+          variant: primary
+          go: #create_order_drawer
+          note: "唤起右侧抽屉录入新订单并校验库存预占"
+        }
+      }
+    }
+
+    row(cols: "220px 1fr", gap: 16) {
+      sidebar {
+        nav main_nav ["订单总览", "履约调度", "支付与清算", "异常挂起", "审计日志"] [复用] {
+          active: "订单总览"
+        }
+        divider
+        card "当前配置提示" {
+          when (enable_audit_stream == true) {
+            alert audit_on "全链路审计已开启" [新开发] {
+              variant: info
+              sub: "状态变更将同步写入 order_audit 分区表"
+              link: [@er_model#order_audit]
+            }
+          }
+          else {
+            alert audit_off "审计流未开启" {
+              variant: warn
+              sub: "仅保留主库订单状态快照"
+            }
+          }
+        }
+      }
+
+      main {
+        breadcrumb ["首页", "交易中心", "订单履约工作台"]
+
+        grid(4, gap: 12) {
+          stat kpi_today "今日订单量" "2,418" [复用] {
+            sub: "环比 +14.2%"
+          }
+          stat kpi_pending_ship "待履约发运" "63" [微调] {
+            sub: "平均时效 18m"
+            link: [@checkout_flow#N_FUL]
+          }
+          stat kpi_exception "异常挂起单" "5" [卡点] {
+            sub: "需人工复核处理"
+          }
+          choice payment_mode {
+            option unified {
+              stat kpi_pay_unified "统一收单成功率" "99.94%" [复用] {
+                sub: "单笔主支付单直连网关"
+                link: [@checkout_flow#N_PAY_UNIFIED, @er_model#payments]
+              }
+            }
+            option split {
+              stat kpi_pay_split "分账待清分笔数" "42" [新开发] {
+                sub: "平台佣金与商户货款实时拆账"
+                note: "分账差异单须挂起提现，详见 @checkout_flow#N_PAY_SPLIT"
+                link: [@checkout_flow#N_PAY_SPLIT, @er_model#payments]
+              }
+            }
+          }
+        }
+
+        card order_list_card "订单与清算明细" {
+          row(gap: 12, align: center) {
+            tabs(active: "all") order_tabs {
+              tab "全部订单"
+              tab "待发货"
+              tab "已发运"
+              tab "异常挂起"
+            }
+            select status_filter "履约状态" ["全部状态", "CREATED", "PAID", "SHIPPED"]
+          }
+
+          choice payment_mode {
+            option unified {
+              table orders_unified_tbl "统一收单订单列表" [复用] {
+                columns: [订单号, 买家, 应付金额, 支付渠道, 状态]
+                | ORD-20260901 | 买家 A | ¥299.00 | 统一收单网关 | PAID |
+                | ORD-20260902 | 买家 B | ¥1,480.00 | 统一收单网关 | SHIPPED |
+                | ORD-20260903 | 买家 C | ¥86.50 | 统一收单网关 | CREATED |
+                link: [@er_model#orders, @er_model#payments]
+              }
+            }
+            option split {
+              table orders_split_tbl "多主体分账订单列表" [新开发] {
+                columns: [订单号, 商户, 应付金额, 分账模板, 清分状态]
+                | ORD-20260901 | 优选生鲜馆 | ¥299.00 | RULE_STD_95 | PENDING_SPLIT |
+                | ORD-20260902 | 严选家电仓 | ¥1,480.00 | RULE_VIP_97 | SETTLED |
+                | ORD-20260903 | 居家日用店 | ¥86.50 | RULE_STD_95 | HOLD_REVIEW |
+                note: "分账模式额外展示 split_rule_id 与 split_status 字段"
+                link: [@er_model#orders, @er_model#payments]
+                code: ["core@release/split-v2:ledger-service/src/SplitLedgerService.java#L18-L90"]
+              }
+            }
+          }
+
+          row(gap: 8, align: center) {
+            pagination order_pager {
+              value: "第 1 / 18 页"
+            }
+            button open_exception_btn "挂起异常订单" [微调] {
+              variant: danger
+              go: #exception_confirm_modal
+              note: "触发异常冻结二次确认弹窗"
+            }
+          }
+        }
+      }
+    }
+  }
+
+  screen create_order_drawer "新建 / 编辑订单抽屉" [新开发] {
+    device: drawer
+    note: "右侧滑出表单抽屉，校验商品 SKU 库存预占并按当前支付模式展示对应配置。"
+    link: [@checkout_flow#N_ORD, @er_model#order_items]
+    code: ["core:web-console/src/components/CreateOrderDrawer.tsx:15-110"]
+
+    header {
+      heading "新建履约订单"
+      button drawer_close_btn "关闭" {
+        variant: ghost
+        go: #workbench
+      }
+    }
+
+    main {
+      section "基础信息" {
+        input customer_input "买家 ID" {
+          required
+          placeholder: "例如 CUST-88421"
+        }
+        input sku_input "商品 SKU 与数量" {
+          required
+          placeholder: "例如 SKU-10086 x 2"
+        }
+        select warehouse_select "默认履约仓" ["华东主仓 (WH-SH)", "华南主仓 (WH-GZ)", "华北主仓 (WH-BJ)"]
+      }
+
+      section "支付与清算配置" {
+        choice payment_mode {
+          option unified {
+            select unified_channel "收单渠道" ["聚合收单默认通道", "企业网银直连"] [复用]
+          }
+          option split {
+            select split_rule_select "分账规则模板 (split_rule_id)" ["RULE_STD_95 (5%佣金)", "RULE_VIP_97 (3%佣金)"] [新开发] {
+              required
+            }
+            checkbox split_auto_settle "对账完成后自动清分" {
+              checked
+            }
+          }
+        }
+      }
+
+      switch express_priority "加急履约标记" {
+        checked
+      }
+      textarea order_remark "备注说明" {
+        placeholder: "填写拆单偏好或客服跟进说明..."
+      }
+    }
+
+    footer {
+      row(gap: 8, align: end) {
+        button cancel_drawer_btn "取消" {
+          variant: ghost
+          go: #workbench
+        }
+        button submit_drawer_btn "提交并预占库存" [新开发] {
+          variant: primary
+          go: #workbench
+          code: ["core:order-service/src/OrderStateMachine.java:88-164"]
+        }
+      }
+    }
+  }
+
+  screen exception_confirm_modal "异常订单冻结确认" [卡点] {
+    device: modal
+    note: "高风险操作二次确认弹窗：冻结后将暂停关联商户结算打款，直至资金差异核平。"
+    link: [@checkout_flow#N_PAY_SPLIT, @er_model#payments]
+
+    header {
+      heading "确认挂起并冻结异常订单？"
+    }
+
+    main {
+      alert freeze_warn "不可逆资金风控动作" {
+        variant: warn
+        sub: "挂起订单 ORD-20260903 后，日终结算任务将自动跳过该商户本次打款批次。"
+      }
+      textarea freeze_reason "冻结原因" {
+        required
+        placeholder: "请填写渠道流水差异单号或风控核查结论"
+      }
+      checkbox notify_merchant "同步发送站内信通知商户对账" {
+        checked
+      }
+    }
+
+    footer {
+      row(gap: 8, align: end) {
+        button cancel_modal_btn "取消返回" {
+          variant: ghost
+          go: #workbench
+        }
+        button confirm_freeze_btn "确认挂起冻结" [卡点] {
+          variant: danger
+          go: #workbench
+        }
+      }
+    }
+  }
+
+  screen mobile_fulfillment "移动端履约巡检视图" [微调] {
+    device: mobile
+    note: "面向仓配现场与值班人员的紧凑移动端视图，快速扫码核验发运状态与异常上报。"
+    link: [@checkout_flow#N_FUL, @er_model#shipments]
+    code: ["core:mobile-app/src/screens/FulfillmentInspect.tsx:1-96"]
+
+    header {
+      row(gap: 8, align: center) {
+        button back_desktop_btn "工作台" {
+          variant: ghost
+          size: sm
+          go: #workbench
+        }
+        heading "履约巡检"
+      }
+    }
+
+    main {
+      search mobile_scan_search {
+        placeholder: "扫描物流单号 / 订单号"
+      }
+
+      grid(2, gap: 8) {
+        stat m_pending "待揽收" "19" [微调]
+        stat m_timeout "超时预警" "3" [卡点]
+      }
+
+      card "待处理履约单" {
+        list pending_shipments [
+          "SHP-5501 · 华东主仓 · 待揽收 (12m)",
+          "SHP-5502 · 华南主仓 · 揽收超时 (48m)",
+          "SHP-5503 · 华北主仓 · 复核中"
+        ]
+      }
+
+      row(gap: 8) {
+        button m_new_btn "补录订单" {
+          variant: secondary
+          go: #create_order_drawer
+        }
+        button m_report_btn "上报异常" {
+          variant: danger
+          go: #exception_confirm_modal
+        }
+      }
+    }
+  }
+}

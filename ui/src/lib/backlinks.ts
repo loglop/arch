@@ -3,7 +3,7 @@
  * 从工作区表格行的 `@ref(@diagram#element)` 自动反算每个图谱节点关联的表格明细，
  * 用于在画布卡片显示动态计数胶囊、在检视器展示关联清单，以及一键联动筛选表格。
  */
-import type { DecisionValue, TableIr, TableRowIr, WorkspaceIr } from '../types/arch';
+import type { DecisionValue, TableIr, TableRowIr, UiNodeIr, WorkspaceIr } from '../types/arch';
 import { evalCondition } from './eval';
 
 export interface TableBacklinkGroup {
@@ -102,7 +102,7 @@ export function buildGraphBacklinkIndex(
   return index;
 }
 
-/** 计算单个图谱节点的表格反向引用分组（供检视器使用）。 */
+/** 计算单个图谱/原型节点的表格反向引用分组（供检视器使用）。 */
 export function computeNodeBacklinks(
   ir: WorkspaceIr,
   graphId: string,
@@ -111,4 +111,32 @@ export function computeNodeBacklinks(
   nodeActive: boolean
 ): TableBacklinkGroup[] {
   return collectGroupsForNode(ir.tables, graphId, nodeId, decisions, nodeActive);
+}
+
+/** 为 UI 原型图谱构建 elemId (screen/node) -> TableBacklinkGroup[] 索引。 */
+export function buildUiBacklinkIndex(
+  ir: WorkspaceIr,
+  uiId: string,
+  decisions: Record<string, DecisionValue>
+): Map<string, TableBacklinkGroup[]> {
+  const index = new Map<string, TableBacklinkGroup[]>();
+  const ui = (ir.uis ?? []).find((u) => u.id === uiId);
+  if (!ui || ir.tables.length === 0) return index;
+
+  const visitNodes = (nodes: UiNodeIr[], parentActive: boolean) => {
+    for (const node of nodes) {
+      const active = parentActive && evalCondition(node.when, decisions);
+      const groups = collectGroupsForNode(ir.tables, uiId, node.id, decisions, active);
+      if (groups.length > 0) index.set(node.id, groups);
+      if (node.children.length > 0) visitNodes(node.children, active);
+    }
+  };
+
+  for (const sc of ui.screens) {
+    const active = evalCondition(sc.when, decisions);
+    const groups = collectGroupsForNode(ir.tables, uiId, sc.id, decisions, active);
+    if (groups.length > 0) index.set(sc.id, groups);
+    visitNodes(sc.children, active);
+  }
+  return index;
 }

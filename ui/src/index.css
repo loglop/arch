@@ -2,6 +2,7 @@
 @import "@xyflow/react/dist/style.css";
 
 @custom-variant hover (&:hover);
+@custom-variant dark (&:where(.dark, .dark *, [data-theme="dark"], [data-theme="dark"] *));
 
 :root {
   --arch-canvas: #f3f5f8;
@@ -18,6 +19,22 @@
   --arch-accent-hover: #1e40af;
   --arch-accent-soft: #eff6ff;
   --arch-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --arch-hatch-stripe: rgba(15, 23, 42, 0.06);
+
+  /* 语义状态面 Token（确保亮/暗主题均满足 WCAG AA 对比度） */
+  --arch-tone-amber-bg: #fffbeb;
+  --arch-tone-amber-border: #fcd34d;
+  --arch-tone-amber-ink: #78350f;
+  --arch-tone-amber-muted: #b45309;
+  --arch-tone-blue-bg: #eff6ff;
+  --arch-tone-blue-border: #bfdbfe;
+  --arch-tone-blue-ink: #1e3a8a;
+  --arch-tone-emerald-bg: #ecfdf5;
+  --arch-tone-emerald-border: #a7f3d0;
+  --arch-tone-emerald-ink: #065f46;
+  --arch-tone-rose-bg: #fff1f2;
+  --arch-tone-rose-border: #fecdd3;
+  --arch-tone-rose-ink: #881337;
 
   --arch-badge-red-bg: #fef2f2;
   --arch-badge-red-text: #b91c1c;
@@ -56,6 +73,21 @@
   --arch-accent: #60a5fa;
   --arch-accent-hover: #93c5fd;
   --arch-accent-soft: rgba(59, 130, 246, 0.16);
+  --arch-hatch-stripe: rgba(241, 245, 249, 0.11);
+
+  --arch-tone-amber-bg: rgba(245, 158, 11, 0.15);
+  --arch-tone-amber-border: rgba(251, 191, 36, 0.38);
+  --arch-tone-amber-ink: #fef3c7;
+  --arch-tone-amber-muted: #fcd34d;
+  --arch-tone-blue-bg: rgba(59, 130, 246, 0.18);
+  --arch-tone-blue-border: rgba(96, 165, 250, 0.42);
+  --arch-tone-blue-ink: #dbeafe;
+  --arch-tone-emerald-bg: rgba(16, 185, 129, 0.16);
+  --arch-tone-emerald-border: rgba(52, 211, 153, 0.38);
+  --arch-tone-emerald-ink: #d1fae5;
+  --arch-tone-rose-bg: rgba(244, 63, 94, 0.16);
+  --arch-tone-rose-border: rgba(251, 113, 133, 0.4);
+  --arch-tone-rose-ink: #ffe4e6;
 
   --arch-badge-red-bg: rgba(239, 68, 68, 0.16);
   --arch-badge-red-text: #fca5a5;
@@ -150,7 +182,8 @@ body {
 }
 
 /* 暗色主题全站语义面与文字反转层（覆盖 Tailwind 亮色 slate/表面工具类，保留显式高对比度实心按钮） */
-:root[data-theme="dark"] .bg-\[\#F3F5F8\] {
+:root[data-theme="dark"] .bg-\[\#F3F5F8\],
+:root[data-theme="dark"] .bg-\[\#F6F7F9\] {
   background-color: var(--arch-canvas) !important;
 }
 
@@ -170,7 +203,8 @@ body {
 :root[data-theme="dark"] .bg-slate-50\/75,
 :root[data-theme="dark"] .bg-slate-50\/70,
 :root[data-theme="dark"] .bg-slate-50\/60,
-:root[data-theme="dark"] .bg-slate-50\/50 {
+:root[data-theme="dark"] .bg-slate-50\/50,
+:root[data-theme="dark"] .bg-slate-50\/35 {
   background-color: var(--arch-surface-subtle) !important;
 }
 
@@ -178,6 +212,7 @@ body {
 :root[data-theme="dark"] .bg-slate-100\/90,
 :root[data-theme="dark"] .bg-slate-100\/85,
 :root[data-theme="dark"] .bg-slate-100\/80,
+:root[data-theme="dark"] .bg-slate-100\/75,
 :root[data-theme="dark"] .bg-slate-100\/70 {
   background-color: var(--arch-surface-muted) !important;
 }
@@ -210,13 +245,15 @@ body {
 :root[data-theme="dark"] .border-slate-200\/90,
 :root[data-theme="dark"] .border-slate-200\/80,
 :root[data-theme="dark"] .border-slate-200\/70,
+:root[data-theme="dark"] .border-slate-200\/60,
 :root[data-theme="dark"] .divide-slate-100 > :not(:last-child),
 :root[data-theme="dark"] .divide-slate-200 > :not(:last-child) {
   border-color: var(--arch-border) !important;
 }
 
 :root[data-theme="dark"] .border-slate-300,
-:root[data-theme="dark"] .border-slate-300\/90 {
+:root[data-theme="dark"] .border-slate-300\/90,
+:root[data-theme="dark"] .hover\:border-slate-300:hover {
   border-color: var(--arch-border-strong) !important;
 }
 
@@ -256,29 +293,48 @@ body {
 
 /* 语义浅色容器在暗色主题下转为通透着色面，保持 WCAG 对比度 */
 :root[data-theme="dark"] .bg-blue-50,
+:root[data-theme="dark"] .bg-blue-50\/95,
+:root[data-theme="dark"] .bg-blue-50\/90,
+:root[data-theme="dark"] .bg-blue-50\/85,
 :root[data-theme="dark"] .bg-blue-50\/80,
 :root[data-theme="dark"] .bg-blue-50\/70,
 :root[data-theme="dark"] .bg-blue-50\/60,
 :root[data-theme="dark"] .bg-blue-50\/40,
+:root[data-theme="dark"] .bg-blue-50\/35,
 :root[data-theme="dark"] .bg-blue-50\/30,
 :root[data-theme="dark"] .bg-blue-100,
+:root[data-theme="dark"] .bg-blue-100\/90,
 :root[data-theme="dark"] .hover\:bg-blue-50:hover,
 :root[data-theme="dark"] .hover\:bg-blue-50\/70:hover,
+:root[data-theme="dark"] .hover\:bg-blue-50\/60:hover,
 :root[data-theme="dark"] .hover\:bg-blue-50\/40:hover,
+:root[data-theme="dark"] .hover\:bg-blue-50\/30:hover,
 :root[data-theme="dark"] .hover\:bg-blue-100:hover,
+:root[data-theme="dark"] .hover\:bg-blue-100\/80:hover,
+:root[data-theme="dark"] .hover\:bg-blue-100\/70:hover,
 :root[data-theme="dark"] .data-\[highlighted\]\:bg-blue-50[data-highlighted] {
-  background-color: rgba(59, 130, 246, 0.16) !important;
+  background-color: rgba(59, 130, 246, 0.18) !important;
 }
 
 :root[data-theme="dark"] .border-blue-200,
+:root[data-theme="dark"] .border-blue-200\/90,
+:root[data-theme="dark"] .border-blue-200\/85,
 :root[data-theme="dark"] .border-blue-200\/80,
-:root[data-theme="dark"] .border-blue-300 {
-  border-color: rgba(96, 165, 250, 0.38) !important;
+:root[data-theme="dark"] .border-blue-300,
+:root[data-theme="dark"] .border-blue-300\/90,
+:root[data-theme="dark"] .border-blue-300\/80,
+:root[data-theme="dark"] .hover\:border-blue-300:hover,
+:root[data-theme="dark"] .hover\:border-blue-200\/80:hover {
+  border-color: rgba(96, 165, 250, 0.42) !important;
 }
 
+:root[data-theme="dark"] .text-blue-950,
+:root[data-theme="dark"] .text-blue-900,
 :root[data-theme="dark"] .text-blue-800,
 :root[data-theme="dark"] .text-blue-700,
-:root[data-theme="dark"] .text-blue-600 {
+:root[data-theme="dark"] .text-blue-700\/85,
+:root[data-theme="dark"] .text-blue-600,
+:root[data-theme="dark"] .hover\:text-blue-800:hover {
   color: #93c5fd !important;
 }
 
@@ -287,7 +343,9 @@ body {
 :root[data-theme="dark"] .bg-indigo-50\/75,
 :root[data-theme="dark"] .bg-indigo-50\/45,
 :root[data-theme="dark"] .bg-indigo-50\/40,
-:root[data-theme="dark"] .bg-indigo-100 {
+:root[data-theme="dark"] .bg-indigo-100,
+:root[data-theme="dark"] .hover\:bg-indigo-100:hover,
+:root[data-theme="dark"] .hover\:bg-indigo-100\/70:hover {
   background-color: rgba(99, 102, 241, 0.18) !important;
 }
 
@@ -305,67 +363,87 @@ body {
 }
 
 :root[data-theme="dark"] .bg-amber-50,
+:root[data-theme="dark"] .bg-amber-50\/95,
+:root[data-theme="dark"] .bg-amber-50\/75,
 :root[data-theme="dark"] .bg-amber-50\/70,
-:root[data-theme="dark"] .bg-amber-100 {
-  background-color: rgba(245, 158, 11, 0.16) !important;
+:root[data-theme="dark"] .bg-amber-100,
+:root[data-theme="dark"] .hover\:bg-amber-100:hover,
+:root[data-theme="dark"] .hover\:bg-amber-100\/70:hover {
+  background-color: var(--arch-tone-amber-bg) !important;
 }
 
 :root[data-theme="dark"] .border-amber-200,
-:root[data-theme="dark"] .border-amber-200\/80 {
-  border-color: rgba(251, 191, 36, 0.35) !important;
+:root[data-theme="dark"] .border-amber-200\/80,
+:root[data-theme="dark"] .border-amber-300,
+:root[data-theme="dark"] .border-amber-300\/90,
+:root[data-theme="dark"] .hover\:border-amber-300:hover {
+  border-color: var(--arch-tone-amber-border) !important;
 }
 
 :root[data-theme="dark"] .text-amber-950,
+:root[data-theme="dark"] .text-amber-900,
 :root[data-theme="dark"] .text-amber-800,
-:root[data-theme="dark"] .text-amber-700 {
-  color: #fde68a !important;
+:root[data-theme="dark"] .text-amber-700,
+:root[data-theme="dark"] .hover\:text-amber-950:hover {
+  color: var(--arch-tone-amber-ink) !important;
 }
 
 :root[data-theme="dark"] .bg-emerald-50,
 :root[data-theme="dark"] .bg-emerald-50\/80,
 :root[data-theme="dark"] .bg-emerald-50\/70,
+:root[data-theme="dark"] .bg-emerald-50\/30,
 :root[data-theme="dark"] .bg-emerald-100,
+:root[data-theme="dark"] .bg-emerald-100\/90,
 :root[data-theme="dark"] .hover\:bg-emerald-50:hover,
 :root[data-theme="dark"] .hover\:bg-emerald-100:hover {
-  background-color: rgba(16, 185, 129, 0.16) !important;
+  background-color: var(--arch-tone-emerald-bg) !important;
 }
 
 :root[data-theme="dark"] .border-emerald-200,
 :root[data-theme="dark"] .border-emerald-200\/90,
 :root[data-theme="dark"] .border-emerald-200\/80,
-:root[data-theme="dark"] .border-emerald-300 {
-  border-color: rgba(52, 211, 153, 0.35) !important;
+:root[data-theme="dark"] .border-emerald-300,
+:root[data-theme="dark"] .border-emerald-300\/90,
+:root[data-theme="dark"] .border-emerald-300\/80 {
+  border-color: var(--arch-tone-emerald-border) !important;
 }
 
 :root[data-theme="dark"] .text-emerald-950,
 :root[data-theme="dark"] .text-emerald-900,
 :root[data-theme="dark"] .text-emerald-800,
-:root[data-theme="dark"] .text-emerald-700 {
-  color: #a7f3d0 !important;
+:root[data-theme="dark"] .text-emerald-800\/90,
+:root[data-theme="dark"] .text-emerald-700,
+:root[data-theme="dark"] .text-emerald-700\/90 {
+  color: var(--arch-tone-emerald-ink) !important;
 }
 
 :root[data-theme="dark"] .bg-rose-50,
 :root[data-theme="dark"] .bg-rose-50\/70,
+:root[data-theme="dark"] .bg-rose-50\/60,
 :root[data-theme="dark"] .bg-rose-100,
 :root[data-theme="dark"] .bg-red-50,
 :root[data-theme="dark"] .bg-red-50\/70,
 :root[data-theme="dark"] .bg-red-100,
-:root[data-theme="dark"] .hover\:bg-rose-50:hover {
-  background-color: rgba(244, 63, 94, 0.16) !important;
+:root[data-theme="dark"] .hover\:bg-rose-50:hover,
+:root[data-theme="dark"] .hover\:bg-rose-100:hover {
+  background-color: var(--arch-tone-rose-bg) !important;
 }
 
 :root[data-theme="dark"] .border-rose-200,
 :root[data-theme="dark"] .border-rose-200\/80,
 :root[data-theme="dark"] .border-red-200,
-:root[data-theme="dark"] .border-red-200\/80 {
-  border-color: rgba(251, 113, 133, 0.36) !important;
+:root[data-theme="dark"] .border-red-200\/80,
+:root[data-theme="dark"] .hover\:border-rose-300:hover {
+  border-color: var(--arch-tone-rose-border) !important;
 }
 
+:root[data-theme="dark"] .text-rose-950,
+:root[data-theme="dark"] .text-rose-900,
 :root[data-theme="dark"] .text-rose-800,
 :root[data-theme="dark"] .text-rose-700,
 :root[data-theme="dark"] .text-rose-600,
 :root[data-theme="dark"] .text-red-700 {
-  color: #fda4af !important;
+  color: var(--arch-tone-rose-ink) !important;
 }
 
 :root[data-theme="dark"] .bg-purple-50,
@@ -435,7 +513,7 @@ body {
   align-items: stretch;
 }
 
-@container (min-width: 720px) {
+@container (min-width: 620px) {
   .arch-doc-row {
     grid-template-columns: var(--doc-row-cols, repeat(2, minmax(0, 1fr)));
   }

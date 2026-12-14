@@ -10,6 +10,8 @@ import type {
   RecentWorkspace,
   RefTarget,
   ServerCapabilities,
+  UiIr,
+  UiNodeIr,
   WorkspaceBundle,
   WorkspaceIr,
   WorkspaceState,
@@ -479,6 +481,49 @@ function normalizeIssues(raw: Partial<IssuesStore> | null): IssuesStore {
   };
 }
 
+function countActiveUiNodes(
+  ui: UiIr,
+  decisions: Record<string, DecisionValue>,
+  filterField?: string | null,
+  filterValue?: string | null
+): number {
+  const walkNodes = (nodes: UiNodeIr[]): number => {
+    let count = 0;
+    for (const n of nodes) {
+      if (!evalCondition(n.when, decisions)) continue;
+      const matched =
+        filterField === 'badge' && filterValue
+          ? n.badges.includes(filterValue)
+          : filterField === 'kind' && filterValue
+            ? n.kind === filterValue
+            : filterField === 'device' && filterValue
+              ? false
+              : true;
+      if (matched) count += 1;
+      count += walkNodes(n.children);
+    }
+    return count;
+  };
+
+  let total = 0;
+  for (const screen of ui.screens) {
+    if (!evalCondition(screen.when, decisions)) continue;
+    const screenMatched =
+      filterField === 'badge' && filterValue
+        ? screen.badges.includes(filterValue)
+        : filterField === 'kind' && filterValue
+          ? filterValue === 'screen'
+          : filterField === 'device' && filterValue
+            ? screen.device === filterValue
+            : true;
+    if (screenMatched) total += 1;
+    if (filterField !== 'device') {
+      total += walkNodes(screen.children);
+    }
+  }
+  return total;
+}
+
 function computeAllViewMetrics(
   ir: WorkspaceIr,
   decisions: Record<string, DecisionValue>
@@ -495,14 +540,48 @@ function computeAllViewMetrics(
           return true;
         }).length;
       } else if (m.target === 'active_nodes') {
-        const g =
-          (m.diagramId ? ir.graphs.find((x) => x.id === m.diagramId) : undefined) ?? ir.graphs[0];
-        if (g) {
-          value = g.nodes
+        const uis = ir.uis ?? [];
+        if (m.diagramId) {
+          const g = ir.graphs.find((x) => x.id === m.diagramId);
+          if (g) {
+            value = g.nodes
+              .filter((n) => evalCondition(n.when, decisions))
+              .filter((n) => {
+                if (m.filterField === 'badge' && m.filterValue) {
+                  return n.badges.includes(m.filterValue);
+                }
+                return true;
+              }).length;
+          } else {
+            const ui = uis.find((u) => u.id === m.diagramId);
+            if (ui) {
+              value = countActiveUiNodes(ui, decisions, m.filterField, m.filterValue);
+            }
+          }
+        } else if (ir.graphs[0]) {
+          value = ir.graphs[0].nodes
             .filter((n) => evalCondition(n.when, decisions))
             .filter((n) => {
               if (m.filterField === 'badge' && m.filterValue) {
                 return n.badges.includes(m.filterValue);
+              }
+              return true;
+            }).length;
+        } else if (uis[0]) {
+          value = countActiveUiNodes(uis[0], decisions, m.filterField, m.filterValue);
+        }
+      } else if (m.target === 'active_screens' || m.target === 'screens') {
+        const uis = ir.uis ?? [];
+        const ui = (m.diagramId ? uis.find((u) => u.id === m.diagramId) : undefined) ?? uis[0];
+        if (ui) {
+          value = ui.screens
+            .filter((s) => evalCondition(s.when, decisions))
+            .filter((s) => {
+              if (m.filterField === 'badge' && m.filterValue) {
+                return s.badges.includes(m.filterValue);
+              }
+              if (m.filterField === 'device' && m.filterValue) {
+                return s.device === m.filterValue;
               }
               return true;
             }).length;
@@ -511,7 +590,15 @@ function computeAllViewMetrics(
         const t =
           (m.diagramId ? ir.tables.find((x) => x.id === m.diagramId) : undefined) ?? ir.tables[0];
         if (t) {
-          value = t.rows.filter((r) => evalCondition(r.when, decisions)).length;
+          value = t.rows
+            .filter((r) => evalCondition(r.when, decisions))
+            .filter((r) => {
+              if (m.filterField === 'badge' && m.filterValue) {
+                const token = `[${m.filterValue}]`;
+                return r.cells.some((c) => c.includes(token));
+              }
+              return true;
+            }).length;
         }
       }
       return { label: m.label, value };

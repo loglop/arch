@@ -14,6 +14,41 @@ pub const ARCH_SKILL_MD: &str = include_str!("../../../skills/arch/SKILL.md");
 #[allow_missing = true]
 pub struct EmbeddedWebUi;
 
+#[derive(Embed)]
+#[folder = "../../dist/mcp-ui/"]
+#[allow_missing = true]
+pub struct EmbeddedMcpUi;
+
+const FALLBACK_MCP_HTML: &str = r#"<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Arch Preview</title></head>
+<body style="font-family:system-ui,-apple-system,sans-serif;padding:16px;color:#1f2937;">
+  <h3>Arch Preview MCP App bundle missing</h3>
+  <p>Run <code>npm --prefix ui run build:mcp</code> and rebuild <code>arch</code>.</p>
+</body>
+</html>"#;
+
+/// Load an embedded single-file MCP App HTML bundle, allowing an env-var file path override
+/// (e.g. `ARCH_MCP_APP_HTML`) for fast local UI iteration.
+pub fn get_mcp_html(file_name: &str, env_override: &str) -> String {
+    if let Ok(path) = std::env::var(env_override) {
+        let trimmed = path.trim();
+        if !trimmed.is_empty()
+            && let Ok(content) = fs::read_to_string(trimmed)
+            && !content.trim().is_empty()
+        {
+            return content;
+        }
+    }
+    if let Some(file) = EmbeddedMcpUi::get(file_name)
+        && let Ok(text) = std::str::from_utf8(&file.data)
+        && !text.trim().is_empty()
+    {
+        return text.to_string();
+    }
+    FALLBACK_MCP_HTML.to_string()
+}
+
 pub fn get_web_asset(path: &str) -> Option<(Vec<u8>, String)> {
     let trimmed = path.trim_start_matches('/');
     let rel = if trimmed.is_empty() {
@@ -95,5 +130,16 @@ mod tests {
         let bytes = arch_skill_zip_bytes().expect("skill zip should build");
         assert!(bytes.starts_with(b"PK\x03\x04"));
         assert!(bytes.len() > 100);
+    }
+
+    #[test]
+    fn embedded_mcp_preview_html_is_bundled_or_falls_back_cleanly() {
+        let html = get_mcp_html("preview.html", "ARCH_MCP_APP_HTML_UNUSED");
+        assert!(html.contains("<!doctype html") || html.contains("<!DOCTYPE html"));
+        if EmbeddedMcpUi::get("preview.html").is_some() {
+            assert!(!html.contains("Arch Preview MCP App bundle missing"));
+        } else {
+            assert!(html.contains("Arch Preview MCP App bundle missing"));
+        }
     }
 }

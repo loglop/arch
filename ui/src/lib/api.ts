@@ -12,6 +12,20 @@ import type {
   WorkspaceState,
 } from '../types/arch';
 import type { DataTransferOpenResult, StandaloneSourceInfo } from './localRuntime';
+import type { McpHostCapabilities, McpLaunchPayload } from './mcpRuntime';
+import {
+  ensureMcpConnected,
+  getMcpHostCapabilities,
+  getMcpStudioUrl,
+  mcpDispatch,
+  mcpLoadAssetDataUrl,
+  mcpOpenExternalUrl,
+  mcpOpenLocalFileInAuxPane,
+  mcpSendMessage,
+  setMcpActiveWorkspace,
+  subscribeMcpCapabilities,
+  subscribeMcpLaunch,
+} from './mcpRuntime';
 
 interface AppBridge {
   invoke: (action: string, payload?: unknown) => Promise<{ status: number; data: unknown }>;
@@ -32,7 +46,19 @@ export function isStandaloneMode(): boolean {
   return import.meta.env.VITE_ARCH_MODE === 'standalone';
 }
 
-export type { StandaloneSourceInfo };
+export function isMcpMode(): boolean {
+  return import.meta.env.VITE_ARCH_MODE === 'mcp';
+}
+
+export function isMcpInlineMode(): boolean {
+  return import.meta.env.VITE_ARCH_MODE === 'mcp-inline';
+}
+
+function hasMcpHost(): boolean {
+  return import.meta.env.VITE_ARCH_MODE === 'mcp' || import.meta.env.VITE_ARCH_MODE === 'mcp-inline';
+}
+
+export type { McpHostCapabilities, McpLaunchPayload, StandaloneSourceInfo };
 
 let localRuntimePromise: Promise<typeof import('./localRuntime')> | null = null;
 let loadedLocalRuntime: typeof import('./localRuntime') | null = null;
@@ -46,16 +72,30 @@ function loadLocalRuntime(): Promise<typeof import('./localRuntime')> {
   return localRuntimePromise;
 }
 
-/** 解析工作区受控媒体资产 URL：独立浏览器 WASM 模式走内存/Blob 映射，其余模式走相对 API 路径 */
+/** 解析工作区受控媒体资产 URL：独立浏览器 WASM 模式走内存/Blob 映射，MCP 模式走异步 data URI，其余模式走相对 API 路径 */
 export function resolveWorkspaceAssetUrl(mount: string, relPath: string): string {
   if (import.meta.env.VITE_ARCH_MODE === 'standalone') {
     return loadedLocalRuntime?.resolveStandaloneAssetUrl(mount, relPath) ?? '';
+  }
+  if (hasMcpHost()) {
+    return '';
   }
   const params = new URLSearchParams({ mount, path: relPath });
   return `./api/workspace/asset?${params.toString()}`;
 }
 
+/** 异步解析工作区受控媒体资产 URL（MCP App 沙盒通过 app-only 工具加载内联 data URI）。 */
+export async function resolveWorkspaceAssetUrlAsync(mount: string, relPath: string): Promise<string> {
+  if (hasMcpHost()) {
+    return mcpLoadAssetDataUrl(mount, relPath);
+  }
+  return resolveWorkspaceAssetUrl(mount, relPath);
+}
+
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  if (import.meta.env.VITE_ARCH_MODE === 'mcp') {
+    return mcpDispatch<T>(method, path, body);
+  }
   if (window.__APP_BRIDGE__) {
     const normPath = path.startsWith('./') ? path.slice(1) : path;
     const res = await window.__APP_BRIDGE__.invoke('request', { method, path: normPath, body });
@@ -328,6 +368,45 @@ export const standaloneHelpers = {
   showcasePath: 'builtin://order-platform-showcase',
 };
 
+export const mcpHelpers = {
+  ensureConnected: (): Promise<void> => {
+    if (import.meta.env.VITE_ARCH_MODE !== 'mcp') return Promise.resolve();
+    return ensureMcpConnected();
+  },
+  getCapabilities: (): McpHostCapabilities => {
+    if (import.meta.env.VITE_ARCH_MODE !== 'mcp') {
+      return { message: false, openLinks: false, serverTools: false };
+    }
+    return getMcpHostCapabilities();
+  },
+  subscribeCapabilities: (fn: (caps: McpHostCapabilities) => void): (() => void) => {
+    if (import.meta.env.VITE_ARCH_MODE !== 'mcp') return () => {};
+    return subscribeMcpCapabilities(fn);
+  },
+  subscribeLaunch: (fn: (payload: McpLaunchPayload) => void): (() => void) => {
+    if (import.meta.env.VITE_ARCH_MODE !== 'mcp') return () => {};
+    return subscribeMcpLaunch(fn);
+  },
+  setActiveWorkspace: (path: string | null): void => {
+    if (import.meta.env.VITE_ARCH_MODE !== 'mcp') return;
+    setMcpActiveWorkspace(path);
+  },
+  getStudioUrl: (): string | null => {
+    if (import.meta.env.VITE_ARCH_MODE !== 'mcp') return null;
+    return getMcpStudioUrl();
+  },
+  sendMessage: async (text: string): Promise<void> => {
+    if (import.meta.env.VITE_ARCH_MODE !== 'mcp') {
+      throw new Error('MCP mode only');
+    }
+    await mcpSendMessage(text);
+  },
+  openLocalFile: async (absFilePath: string): Promise<boolean> => {
+    if (import.meta.env.VITE_ARCH_MODE !== 'mcp') return false;
+    return mcpOpenLocalFileInAuxPane(absFilePath);
+  },
+};
+
 export async function copyText(text: string): Promise<void> {
   if (window.__APP_BRIDGE__) {
     await window.__APP_BRIDGE__.invoke('clipboard_write', { text });
@@ -336,10 +415,14 @@ export async function copyText(text: string): Promise<void> {
   await navigator.clipboard.writeText(text);
 }
 
-/** 统一打开外部 http(s) 链接：桌面端经受控 IPC 唤起系统浏览器，Web/WASM 端在新标签打开。 */
+/** 统一打开外部 http(s) 链接：MCP App 走宿主 `openLink`，桌面端经受控 IPC，Web/WASM 在新标签打开。 */
 export async function openExternalUrl(url: string): Promise<void> {
   const trimmed = url.trim();
   if (!/^https?:\/\//i.test(trimmed)) return;
+  if (hasMcpHost()) {
+    const handled = await mcpOpenExternalUrl(trimmed);
+    if (handled) return;
+  }
   if (window.__APP_BRIDGE__) {
     await window.__APP_BRIDGE__.invoke('open_external', { url: trimmed });
     return;
@@ -398,6 +481,25 @@ export async function downloadBase64File(
 }
 
 export function subscribeWorkspaceEvents(onUpdate: () => void): () => void {
+  if (import.meta.env.VITE_ARCH_MODE === 'mcp') {
+    // MCP App 沙盒默认 CSP 禁用 EventSource：在面板重新获得焦点/可见时做节流刷新
+    let lastTrigger = 0;
+    const trigger = () => {
+      const now = Date.now();
+      if (now - lastTrigger < 1500) return;
+      lastTrigger = now;
+      onUpdate();
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') trigger();
+    };
+    window.addEventListener('focus', trigger);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('focus', trigger);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }
   if (import.meta.env.VITE_ARCH_MODE === 'standalone') {
     let active = true;
     let unsub: (() => void) | null = null;

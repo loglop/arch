@@ -440,7 +440,7 @@ const ErEntityNode = React.memo(function ErEntityNode({ data }: NodeProps) {
 
       <div
         className={[
-          'overflow-hidden rounded-xl border bg-white shadow-xs transition-all duration-150',
+          'overflow-hidden rounded-xl border bg-white shadow-xs transition-colors duration-150',
           !active ? 'opacity-40 border-dashed' : isDimmed ? 'opacity-25' : 'opacity-100',
           isSelected
             ? 'ring-2 ring-blue-600 border-blue-500 shadow-md'
@@ -559,8 +559,9 @@ export interface ErCanvasProps {
   comments: CommentEntry[];
   selectedTarget: CommentTarget | null;
   focusRequest: FocusRequest | null;
+  inline?: boolean;
   onSelectTarget: (target: CommentTarget | null) => void;
-  onInspectTarget: (target: CommentTarget) => void;
+  onInspectTarget?: (target: CommentTarget) => void;
   onChangeDecision: (id: string, value: DecisionValue) => void;
   onToggleRenderMode: (mode: 'ghost' | 'clean') => void;
 }
@@ -573,6 +574,7 @@ function ErCanvasInner({
   comments,
   selectedTarget,
   focusRequest,
+  inline = false,
   onSelectTarget,
   onInspectTarget,
   onChangeDecision,
@@ -724,7 +726,7 @@ function ErCanvasInner({
         commentCount,
         selected: isSelected,
         onSelectEdge: edgeTarget ? () => onSelectTarget(edgeTarget) : undefined,
-        onInspectEdge: edgeTarget ? () => onInspectTarget(edgeTarget) : undefined,
+        onInspectEdge: edgeTarget && onInspectTarget ? () => onInspectTarget(edgeTarget) : undefined,
       };
 
       if (!hasFocusFilter) {
@@ -787,7 +789,7 @@ function ErCanvasInner({
       entityComments,
       onToggleExpand: handleToggleExpand,
       onInspectEntity: (entityId: string) =>
-        onInspectTarget({ kind: 'node', diagram: er.id, id: entityId }),
+        onInspectTarget?.({ kind: 'node', diagram: er.id, id: entityId }),
     }),
     [selectedEntityId, focusEntityIds, hasFocusFilter, entityComments, handleToggleExpand, onInspectTarget, er.id]
   );
@@ -810,14 +812,22 @@ function ErCanvasInner({
           comments={comments}
           onChangeDecision={onChangeDecision}
           onToggleRenderMode={onToggleRenderMode}
-          onInspectDecision={(id) => onInspectTarget({ kind: 'decision', id })}
+          onInspectDecision={
+            onInspectTarget ? (id) => onInspectTarget({ kind: 'decision', id }) : undefined
+          }
         />
 
         {/* Compact ER Canvas Header */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-4 py-2">
+        <div
+          className={`flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white ${
+            inline ? 'px-3 py-1.5' : 'px-4 py-2'
+          }`}
+        >
           <div className="flex min-w-0 items-center gap-2">
-            <h3 className="truncate text-[13px] font-semibold text-slate-900">{er.title}</h3>
-            <span className="shrink-0 rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600 tabular-nums">
+            {!inline && (
+              <h3 className="truncate text-[13px] font-semibold text-slate-900">{er.title}</h3>
+            )}
+            <span className="shrink-0 text-[12px] text-slate-500 tabular-nums">
               {t('er.statsSummary', { entities: nodes.length, relations: baseEdges.length })}
             </span>
             {selectedEntityObj && (
@@ -892,6 +902,7 @@ function ErCanvasInner({
         {/* Interactive React Flow ER Canvas */}
         <div className="relative flex-1 min-h-0">
           <ReactFlow
+            colorMode={resolvedTheme}
             nodes={nodes}
             edges={edges}
             nodeTypes={erNodeTypes}
@@ -899,7 +910,7 @@ function ErCanvasInner({
             onNodesChange={onNodesChange}
             onPaneClick={() => onSelectTarget(null)}
             onNodeClick={(_, n) => onSelectTarget({ kind: 'node', diagram: er.id, id: n.id })}
-            onNodeDoubleClick={(_, n) => onInspectTarget({ kind: 'node', diagram: er.id, id: n.id })}
+            onNodeDoubleClick={(_, n) => onInspectTarget?.({ kind: 'node', diagram: er.id, id: n.id })}
             onEdgeClick={(_, e) => {
               const meta = e.data as { rel?: ErIr['relations'][number]; edgeIndex?: number } | undefined;
               if (meta?.rel) {
@@ -915,7 +926,7 @@ function ErCanvasInner({
             onEdgeDoubleClick={(_, e) => {
               const meta = e.data as { rel?: ErIr['relations'][number]; edgeIndex?: number } | undefined;
               if (meta?.rel) {
-                onInspectTarget({
+                onInspectTarget?.({
                   kind: 'edge',
                   diagram: er.id,
                   from: meta.rel.from,
@@ -942,16 +953,18 @@ function ErCanvasInner({
               color={isDark ? '#334155' : '#D5DBE5'}
             />
             <Controls showInteractive={false} />
-            <MiniMap
-              pannable
-              zoomable
-              nodeColor={(n) =>
-                focusEntityIds.has(n.id) ? '#3B82F6' : isDark ? '#475569' : '#94A3B8'
-              }
-              maskColor={isDark ? 'rgba(11, 17, 32, 0.72)' : 'rgba(241, 245, 249, 0.72)'}
-              style={{ width: 132, height: 88 }}
-              className="!hidden sm:!block !border !border-slate-200 !rounded-lg !shadow-xs"
-            />
+            {!inline && (
+              <MiniMap
+                pannable
+                zoomable
+                nodeColor={(n) =>
+                  focusEntityIds.has(n.id) ? '#3B82F6' : isDark ? '#475569' : '#94A3B8'
+                }
+                maskColor={isDark ? 'rgba(11, 17, 32, 0.72)' : 'rgba(241, 245, 249, 0.72)'}
+                style={{ width: 132, height: 88 }}
+                className="!hidden sm:!block !border !border-slate-200 !rounded-lg !shadow-xs"
+              />
+            )}
           </ReactFlow>
         </div>
       </div>

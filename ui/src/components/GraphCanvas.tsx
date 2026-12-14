@@ -90,8 +90,8 @@ interface GraphInteractionCtxValue {
   onDrilldown: (sourceNodeId: string, ref: RefTarget) => void;
   onOpenTableFilter: (filter: TableRefFilter) => void;
   onChangeDecision: (id: string, value: DecisionValue) => void;
-  onInspectNode: (nodeId: string) => void;
-  onInspectGroup: (groupId: string) => void;
+  onInspectNode?: (nodeId: string) => void;
+  onInspectGroup?: (groupId: string) => void;
   onCopyText?: (text: string) => void;
 }
 
@@ -112,8 +112,8 @@ const GraphInteractionCtx = createContext<GraphInteractionCtxValue>({
   onDrilldown: () => {},
   onOpenTableFilter: () => {},
   onChangeDecision: () => {},
-  onInspectNode: () => {},
-  onInspectGroup: () => {},
+  onInspectNode: undefined,
+  onInspectGroup: undefined,
   onCopyText: undefined,
 });
 
@@ -208,13 +208,17 @@ const ArchNodeCard = React.memo(function ArchNodeCard({ data }: NodeProps) {
           { kind: 'separator' as const, id: 'sep-copy' },
         ]
       : []),
-    {
-      kind: 'item',
-      id: 'inspect',
-      label: t('contextMenu.inspectAndComment'),
-      icon: <Info size={13} aria-hidden="true" />,
-      onSelect: () => onInspectNode(node.id),
-    },
+    ...(onInspectNode
+      ? [
+          {
+            kind: 'item' as const,
+            id: 'inspect',
+            label: t('contextMenu.inspectAndComment'),
+            icon: <Info size={13} aria-hidden="true" />,
+            onSelect: () => onInspectNode(node.id),
+          },
+        ]
+      : []),
     ...(node.drilldown && !isDeprecated
       ? [
           {
@@ -258,7 +262,7 @@ const ArchNodeCard = React.memo(function ArchNodeCard({ data }: NodeProps) {
       <div
         onDoubleClick={(ev) => {
           ev.stopPropagation();
-          onInspectNode(node.id);
+          onInspectNode?.(node.id);
         }}
         className={[
           'group/card relative z-10 flex-1 flex flex-col rounded-xl border px-3.5 py-2.5 transition-all duration-150 select-none cursor-pointer',
@@ -307,7 +311,7 @@ const ArchNodeCard = React.memo(function ArchNodeCard({ data }: NodeProps) {
               onPointerDown={(ev) => ev.stopPropagation()}
               onClick={(ev) => {
                 ev.stopPropagation();
-                onInspectNode(node.id);
+                onInspectNode?.(node.id);
               }}
               className="inline-flex items-center gap-0.5 rounded-full bg-rose-600 px-1.5 py-0.5 text-[11px] font-semibold text-white shadow-sm ring-2 ring-white tabular-nums transition-transform duration-150 hover:scale-105 cursor-pointer"
               aria-label={t('graph.openCommentsAria', { count: commentCount })}
@@ -322,7 +326,7 @@ const ArchNodeCard = React.memo(function ArchNodeCard({ data }: NodeProps) {
               onPointerDown={(ev) => ev.stopPropagation()}
               onClick={(ev) => {
                 ev.stopPropagation();
-                onInspectNode(node.id);
+                onInspectNode?.(node.id);
               }}
               className="inline-flex items-center gap-0.5 rounded-full bg-emerald-600 px-1.5 py-0.5 text-[11px] font-semibold text-white shadow-sm ring-2 ring-white tabular-nums transition-transform duration-150 hover:scale-105 cursor-pointer"
               aria-label={t('graph.resolvedCommentsAria', { count: resolvedCommentCount })}
@@ -667,19 +671,23 @@ const ArchGroupBox = React.memo(function ArchGroupBox({ data }: NodeProps) {
           { kind: 'separator' as const, id: 'sep-copy' },
         ]
       : []),
-    {
-      kind: 'item',
-      id: 'inspect',
-      label: t('contextMenu.inspectAndComment'),
-      icon: <Info size={13} aria-hidden="true" />,
-      onSelect: () => onInspectGroup(d.groupId),
-    },
+    ...(onInspectGroup
+      ? [
+          {
+            kind: 'item' as const,
+            id: 'inspect',
+            label: t('contextMenu.inspectAndComment'),
+            icon: <Info size={13} aria-hidden="true" />,
+            onSelect: () => onInspectGroup(d.groupId),
+          },
+        ]
+      : []),
   ];
 
   return (
     <div
       className={[
-        'h-full w-full rounded-2xl border transition-all duration-150',
+        'h-full w-full rounded-2xl border transition-colors duration-150',
         isSelected
           ? 'border-blue-500 bg-blue-50/35 ring-2 ring-blue-600/70'
           : d.active
@@ -691,7 +699,7 @@ const ArchGroupBox = React.memo(function ArchGroupBox({ data }: NodeProps) {
         <div
           onDoubleClick={(ev) => {
             ev.stopPropagation();
-            onInspectGroup(d.groupId);
+            onInspectGroup?.(d.groupId);
           }}
           className="flex items-center justify-between gap-2 px-4 py-2 border-b border-slate-200/70 cursor-pointer"
         >
@@ -714,7 +722,7 @@ const ArchGroupBox = React.memo(function ArchGroupBox({ data }: NodeProps) {
               onPointerDown={(ev) => ev.stopPropagation()}
               onClick={(ev) => {
                 ev.stopPropagation();
-                onInspectGroup(d.groupId);
+                onInspectGroup?.(d.groupId);
               }}
               aria-label={t('graph.openCommentsAria', { count: d.commentCount })}
               className="nodrag nopan inline-flex items-center gap-1 rounded-full bg-rose-600 px-2 py-0.5 text-[11px] font-semibold text-white shadow-2xs tabular-nums transition-transform duration-150 hover:scale-105 cursor-pointer"
@@ -729,7 +737,7 @@ const ArchGroupBox = React.memo(function ArchGroupBox({ data }: NodeProps) {
               onPointerDown={(ev) => ev.stopPropagation()}
               onClick={(ev) => {
                 ev.stopPropagation();
-                onInspectGroup(d.groupId);
+                onInspectGroup?.(d.groupId);
               }}
               aria-label={t('graph.resolvedCommentsAria', { count: resolvedCommentCount })}
               className="nodrag nopan inline-flex items-center gap-1 rounded-full bg-emerald-600 px-2 py-0.5 text-[11px] font-semibold text-white shadow-2xs tabular-nums transition-transform duration-150 hover:scale-105 cursor-pointer"
@@ -767,15 +775,16 @@ export interface GraphCanvasProps {
   showResolved: boolean;
   selectedTarget: CommentTarget | null;
   focusRequest: FocusRequest | null;
+  inline?: boolean;
   onSelectTarget: (target: CommentTarget | null) => void;
-  onInspectTarget: (target: CommentTarget) => void;
+  onInspectTarget?: (target: CommentTarget) => void;
   onJumpRef: (ref: RefTarget) => void;
   onDrilldown?: (fromGraphId: string, fromNodeId: string, ref: RefTarget) => void;
   onOpenTableFilter: (filter: TableRefFilter) => void;
   onChangeDecision: (id: string, value: DecisionValue) => void;
   onApplyPreset: (preset: PresetDef) => void;
   onToggleRenderMode: (mode: 'ghost' | 'clean') => void;
-  onToggleShowResolved: () => void;
+  onToggleShowResolved?: () => void;
   onCopyText?: (text: string) => void;
 }
 
@@ -792,6 +801,7 @@ function GraphCanvasInner(props: GraphCanvasProps) {
     showResolved,
     selectedTarget,
     focusRequest,
+    inline = false,
     onSelectTarget,
     onInspectTarget,
     onJumpRef,
@@ -948,10 +958,12 @@ function GraphCanvasInner(props: GraphCanvasProps) {
       },
       onOpenTableFilter,
       onChangeDecision,
-      onInspectNode: (nodeId: string) =>
-        onInspectTarget({ kind: 'node', diagram: graph.id, id: nodeId }),
-      onInspectGroup: (groupId: string) =>
-        onInspectTarget({ kind: 'group', diagram: graph.id, id: groupId }),
+      onInspectNode: onInspectTarget
+        ? (nodeId: string) => onInspectTarget({ kind: 'node', diagram: graph.id, id: nodeId })
+        : undefined,
+      onInspectGroup: onInspectTarget
+        ? (groupId: string) => onInspectTarget({ kind: 'group', diagram: graph.id, id: groupId })
+        : undefined,
       onCopyText,
     }),
     [
@@ -1123,7 +1135,7 @@ function GraphCanvasInner(props: GraphCanvasProps) {
         edgeCopyId: rawEdge ? formatEdgeCopyId(graph.id, rawEdge.from, rawEdge.to) : undefined,
         selected: isSelected,
         onSelectEdge: edgeTarget ? () => onSelectTarget(edgeTarget) : undefined,
-        onInspectEdge: edgeTarget ? () => onInspectTarget(edgeTarget) : undefined,
+        onInspectEdge: edgeTarget && onInspectTarget ? () => onInspectTarget(edgeTarget) : undefined,
         onCopyText,
       };
 
@@ -1267,65 +1279,83 @@ function GraphCanvasInner(props: GraphCanvasProps) {
           </div>
         )}
 
-        {/* Subtle top-left focus & hard-dependency filter pills */}
-        {(hasDashedEdges || selectedNodeId) && (
-          <div className="pointer-events-auto absolute top-3 left-3 z-20 flex flex-wrap items-center gap-1.5">
-            {hasDashedEdges && (
-              <button
-                type="button"
-                aria-pressed={hardDepsOnly}
-                onClick={() => setHardDepsOnly((v) => !v)}
-                className={[
-                  'inline-flex h-7 items-center gap-1.5 rounded-lg border px-2.5 text-[12px] font-medium shadow-2xs transition-colors duration-150 cursor-pointer',
-                  hardDepsOnly
-                    ? 'border-blue-300 bg-blue-50 text-blue-800'
-                    : 'border-slate-200/90 bg-white/95 text-slate-600 hover:bg-white hover:text-slate-900',
-                ].join(' ')}
-              >
-                <Funnel size={13} weight={hardDepsOnly ? 'fill' : 'regular'} aria-hidden="true" />
-                {hardDepsOnly ? t('graph.hardDepsOnly') : t('graph.allEdges')}
-              </button>
-            )}
-            {selectedNodeId && (
-              <span className="inline-flex h-7 items-center gap-1 rounded-lg border border-blue-200 bg-blue-50/95 px-2.5 text-[11.5px] font-medium text-blue-700 shadow-2xs">
-                <span>
-                  {t('graph.focusedNode', {
-                    title: graph.nodes.find((n) => n.id === selectedNodeId)?.title ?? selectedNodeId,
-                    count: Math.max(0, highlightedIds.size - 1),
-                  })}
-                </span>
+        {/* 顶部悬浮工具区：内联模式下合并为防重叠 flex-wrap 顶条，宽屏态维持左右角独立锚定 */}
+        <div
+          className={
+            inline
+              ? 'pointer-events-none absolute inset-x-2.5 top-2.5 z-20 flex flex-wrap items-start justify-between gap-1.5'
+              : 'contents'
+          }
+        >
+          {(hasDashedEdges || selectedNodeId) && (
+            <div
+              className={
+                inline
+                  ? 'pointer-events-auto flex flex-wrap items-center gap-1.5'
+                  : 'pointer-events-auto absolute top-3 left-3 z-20 flex flex-wrap items-center gap-1.5'
+              }
+            >
+              {hasDashedEdges && (
                 <button
                   type="button"
-                  onClick={() => onSelectTarget(null)}
-                  aria-label={t('graph.clearFocusAria')}
-                  className="rounded-full p-0.5 hover:bg-blue-100 cursor-pointer"
+                  aria-pressed={hardDepsOnly}
+                  onClick={() => setHardDepsOnly((v) => !v)}
+                  className={[
+                    'inline-flex h-7 items-center gap-1.5 rounded-lg border px-2.5 text-[12px] font-medium shadow-2xs transition-colors duration-150 cursor-pointer',
+                    hardDepsOnly
+                      ? 'border-blue-300 bg-blue-50 text-blue-800'
+                      : 'border-slate-200/90 bg-white/95 text-slate-600 hover:bg-white hover:text-slate-900',
+                  ].join(' ')}
                 >
-                  <X size={11} aria-hidden="true" />
+                  <Funnel size={13} weight={hardDepsOnly ? 'fill' : 'regular'} aria-hidden="true" />
+                  {hardDepsOnly ? t('graph.hardDepsOnly') : t('graph.allEdges')}
                 </button>
-              </span>
-            )}
-          </div>
-        )}
+              )}
+              {selectedNodeId && (
+                <span className="inline-flex h-7 items-center gap-1 rounded-lg border border-blue-200 bg-blue-50/95 px-2.5 text-[11.5px] font-medium text-blue-700 shadow-2xs">
+                  <span>
+                    {t('graph.focusedNode', {
+                      title: graph.nodes.find((n) => n.id === selectedNodeId)?.title ?? selectedNodeId,
+                      count: Math.max(0, highlightedIds.size - 1),
+                    })}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => onSelectTarget(null)}
+                    aria-label={t('graph.clearFocusAria')}
+                    className="rounded-full p-0.5 hover:bg-blue-100 cursor-pointer"
+                  >
+                    <X size={11} aria-hidden="true" />
+                  </button>
+                </span>
+              )}
+            </div>
+          )}
 
-        {/* In-Canvas Floating Branch, Render Mode & Resolved Comments Controls */}
-        <GraphCanvasOverlay
-          decisions={graphDecisions}
-          values={decisions}
-          presets={presets}
-          activePreset={activePreset}
-          renderMode={renderMode}
-          metrics={metrics}
-          comments={comments}
-          showResolved={showResolved}
-          resolvedCommentsCount={graphResolvedCommentsCount}
-          onChangeDecision={onChangeDecision}
-          onApplyPreset={onApplyPreset}
-          onToggleRenderMode={onToggleRenderMode}
-          onToggleShowResolved={onToggleShowResolved}
-          onInspectDecision={(id) => onInspectTarget({ kind: 'decision', id })}
-        />
+          {/* In-Canvas Floating Branch, Render Mode & Resolved Comments Controls */}
+          <GraphCanvasOverlay
+            decisions={graphDecisions}
+            values={decisions}
+            presets={presets}
+            activePreset={activePreset}
+            renderMode={renderMode}
+            metrics={metrics}
+            comments={comments}
+            showResolved={showResolved}
+            resolvedCommentsCount={graphResolvedCommentsCount}
+            embedded={inline}
+            onChangeDecision={onChangeDecision}
+            onApplyPreset={onApplyPreset}
+            onToggleRenderMode={onToggleRenderMode}
+            onToggleShowResolved={onToggleShowResolved}
+            onInspectDecision={
+              onInspectTarget ? (id) => onInspectTarget({ kind: 'decision', id }) : undefined
+            }
+          />
+        </div>
 
         <ReactFlow
+          colorMode={resolvedTheme}
           nodes={nodes}
           edges={edges}
           nodeTypes={nodeTypes}
@@ -1345,7 +1375,7 @@ function GraphCanvasInner(props: GraphCanvasProps) {
             onSelectTarget({ kind: 'node', diagram: graph.id, id: n.id });
           }}
           onNodeDoubleClick={(_, n) => {
-            if (n.type === 'archChoice') return;
+            if (n.type === 'archChoice' || !onInspectTarget) return;
             if (n.type === 'archGroup') {
               onInspectTarget({
                 kind: 'group',
@@ -1370,6 +1400,7 @@ function GraphCanvasInner(props: GraphCanvasProps) {
             }
           }}
           onEdgeDoubleClick={(_, e) => {
+            if (!onInspectTarget) return;
             const meta = e.data as { edge?: EdgeIr; edgeIndex?: number } | undefined;
             const raw = meta?.edge;
             if (raw) {
@@ -1404,26 +1435,28 @@ function GraphCanvasInner(props: GraphCanvasProps) {
             color={isDark ? '#334155' : '#D5DBE5'}
           />
           <Controls showInteractive={false} />
-          <MiniMap
-            pannable
-            zoomable
-            nodeColor={(n) =>
-              n.type === 'archChoice'
-                ? isDark
-                  ? '#1E3A5F'
-                  : '#DBEAFE'
-                : n.type === 'archGroup'
+          {!inline && (
+            <MiniMap
+              pannable
+              zoomable
+              nodeColor={(n) =>
+                n.type === 'archChoice'
                   ? isDark
-                    ? '#1E293B'
-                    : '#E2E8F0'
-                  : isDark
-                    ? '#475569'
-                    : '#94A3B8'
-            }
-            maskColor={isDark ? 'rgba(11, 17, 32, 0.72)' : 'rgba(241, 245, 249, 0.72)'}
-            style={{ width: 120, height: 84 }}
-            className="!hidden sm:!block !border !border-slate-200 !rounded-lg !shadow-xs"
-          />
+                    ? '#1E3A5F'
+                    : '#DBEAFE'
+                  : n.type === 'archGroup'
+                    ? isDark
+                      ? '#1E293B'
+                      : '#E2E8F0'
+                    : isDark
+                      ? '#475569'
+                      : '#94A3B8'
+              }
+              maskColor={isDark ? 'rgba(11, 17, 32, 0.72)' : 'rgba(241, 245, 249, 0.72)'}
+              style={{ width: 120, height: 84 }}
+              className="!hidden sm:!block !border !border-slate-200 !rounded-lg !shadow-xs"
+            />
+          )}
         </ReactFlow>
       </div>
     </GraphInteractionCtx.Provider>

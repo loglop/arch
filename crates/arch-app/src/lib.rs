@@ -1,4 +1,6 @@
+pub mod dsl_help;
 pub mod fs_browser;
+pub mod mcp;
 
 use arch_ir::{media_mime_for_path, CommentTarget, DecisionValue, RefTarget, WorkspaceState};
 use arch_runtime::{
@@ -94,7 +96,20 @@ impl AppDispatcher {
         mount: &str,
         rel_path: &str,
     ) -> Result<(Vec<u8>, &'static str), (u16, String)> {
-        let Some(ws_dir) = self.current_dir() else {
+        self.resolve_workspace_asset_for(None, mount, rel_path)
+    }
+
+    /// 支持按调用显式指定工作区目录的受控媒体资产解析（供无状态/多会话 MCP App 使用）。
+    pub fn resolve_workspace_asset_for(
+        &self,
+        workspace_override: Option<&Path>,
+        mount: &str,
+        rel_path: &str,
+    ) -> Result<(Vec<u8>, &'static str), (u16, String)> {
+        let Some(ws_dir) = workspace_override
+            .map(Path::to_path_buf)
+            .or_else(|| self.current_dir())
+        else {
             return Err((400, "No active workspace".into()));
         };
         if mount.is_empty() || rel_path.is_empty() {
@@ -134,6 +149,14 @@ impl AppDispatcher {
 
     fn current_dir(&self) -> Option<PathBuf> {
         self.active_workspace.lock().ok().and_then(|g| g.clone())
+    }
+
+    pub fn data_dir(&self) -> &Path {
+        &self.data_dir
+    }
+
+    pub fn active_workspace_dir(&self) -> Option<PathBuf> {
+        self.current_dir()
     }
 
     fn has_native_picker(&self) -> bool {
@@ -199,13 +222,40 @@ impl AppDispatcher {
         Ok(bundle)
     }
 
+    fn open_workspace_isolated(&self, dir: PathBuf) -> Result<WorkspaceBundle, String> {
+        if !dir.is_dir() {
+            return Err(format!("Directory does not exist: {}", dir.display()));
+        }
+        let canon = fs::canonicalize(&dir).unwrap_or(dir);
+        let bundle = load_workspace_bundle(&canon).map_err(|e| e.to_string())?;
+        let _ = register_workspace(&self.data_dir, &canon, &bundle.ir.meta.title);
+        Ok(bundle)
+    }
+
     pub async fn dispatch(&self, method: &str, path_and_query: &str, body: Value) -> DispatchResponse {
+        self.dispatch_scoped(None, false, method, path_and_query, body).await
+    }
+
+    /// 按需绑定单次调用工作区目录并选择是否隔离进程级 `active_workspace`（MCP App 多会话复用）。
+    pub async fn dispatch_scoped(
+        &self,
+        workspace_override: Option<&Path>,
+        isolated: bool,
+        method: &str,
+        path_and_query: &str,
+        body: Value,
+    ) -> DispatchResponse {
         let (path, query) = match path_and_query.split_once('?') {
             Some((p, q)) => (p, q),
             None => (path_and_query, ""),
         };
         let norm = path.trim_end_matches('/');
         let norm = if norm.is_empty() { "/" } else { norm };
+        let scoped_dir = || -> Option<PathBuf> {
+            workspace_override
+                .map(Path::to_path_buf)
+                .or_else(|| self.current_dir())
+        };
 
         match (method, norm) {
             ("GET", "/api/health") => DispatchResponse::ok(json!({
@@ -217,9 +267,15 @@ impl AppDispatcher {
             })),
             ("GET", "/api/workspaces") => {
                 let reg = load_registry(&self.data_dir);
-                let active = self.current_dir().map(|p| p.to_string_lossy().to_string());
+                let active = scoped_dir().map(|p| p.to_string_lossy().to_string());
+                let mut extra_roots = self.extra_browse_roots();
+                if let Some(ov) = workspace_override
+                    && !extra_roots.iter().any(|p| p == ov)
+                {
+                    extra_roots.push(ov.to_path_buf());
+                }
                 let capabilities =
-                    fs_browser::build_capabilities(self.has_native_picker(), &self.extra_browse_roots());
+                    fs_browser::build_capabilities(self.has_native_picker(), &extra_roots);
                 DispatchResponse::ok(json!({
                     "active": active,
                     "recent": enrich_recent(&reg.recent),
@@ -227,7 +283,12 @@ impl AppDispatcher {
                 }))
             }
             ("GET", "/api/workspaces/discover") => {
-                let extra = self.extra_browse_roots();
+                let mut extra = self.extra_browse_roots();
+                if let Some(ov) = workspace_override
+                    && !extra.iter().any(|p| p == ov)
+                {
+                    extra.push(ov.to_path_buf());
+                }
                 let found = tokio::task::spawn_blocking(move || {
                     fs_browser::discover_workspaces(&extra)
                 })
@@ -239,7 +300,12 @@ impl AppDispatcher {
             }
             ("GET", "/api/fs/list") => {
                 let target = query_param(query, "path");
-                let extra = self.extra_browse_roots();
+                let mut extra = self.extra_browse_roots();
+                if let Some(ov) = workspace_override
+                    && !extra.iter().any(|p| p == ov)
+                {
+                    extra.push(ov.to_path_buf());
+                }
                 let listed = tokio::task::spawn_blocking(move || {
                     fs_browser::list_directory(target.as_deref(), &extra)
                 })
@@ -255,7 +321,12 @@ impl AppDispatcher {
                     return DispatchResponse::err(400, "Missing 'path'");
                 };
                 let expanded = fs_browser::expand_tilde_path(path_str);
-                match self.switch_workspace(expanded) {
+                let opened = if isolated {
+                    self.open_workspace_isolated(expanded)
+                } else {
+                    self.switch_workspace(expanded)
+                };
+                match opened {
                     Ok(bundle) => DispatchResponse::ok(serde_json::to_value(bundle).unwrap_or(Value::Null)),
                     Err(e) => DispatchResponse::err(400, e),
                 }
@@ -273,10 +344,17 @@ impl AppDispatcher {
                     }));
                 };
                 match picked {
-                    Some(dir) => match self.switch_workspace(dir) {
-                        Ok(bundle) => DispatchResponse::ok(serde_json::to_value(bundle).unwrap_or(Value::Null)),
-                        Err(e) => DispatchResponse::err(400, e),
-                    },
+                    Some(dir) => {
+                        let opened = if isolated {
+                            self.open_workspace_isolated(dir)
+                        } else {
+                            self.switch_workspace(dir)
+                        };
+                        match opened {
+                            Ok(bundle) => DispatchResponse::ok(serde_json::to_value(bundle).unwrap_or(Value::Null)),
+                            Err(e) => DispatchResponse::err(400, e),
+                        }
+                    }
                     None => DispatchResponse::ok(json!({ "cancelled": true })),
                 }
             }
@@ -292,7 +370,12 @@ impl AppDispatcher {
                 if let Err(e) = arch_assets::scaffold_starter_workspace(&dir, title) {
                     return DispatchResponse::err(500, e.to_string());
                 }
-                match self.switch_workspace(dir) {
+                let opened = if isolated {
+                    self.open_workspace_isolated(dir)
+                } else {
+                    self.switch_workspace(dir)
+                };
+                match opened {
                     Ok(bundle) => DispatchResponse::ok(serde_json::to_value(bundle).unwrap_or(Value::Null)),
                     Err(e) => DispatchResponse::err(400, e),
                 }
@@ -310,7 +393,7 @@ impl AppDispatcher {
                 DispatchResponse::ok(json!({ "ok": true, "recent": enrich_recent(&reg.recent) }))
             }
             ("GET", "/api/workspace/current") => {
-                let Some(dir) = self.current_dir() else {
+                let Some(dir) = scoped_dir() else {
                     return DispatchResponse::ok(json!({ "empty": true }));
                 };
                 match load_workspace_bundle(&dir) {
@@ -319,7 +402,7 @@ impl AppDispatcher {
                 }
             }
             ("PUT", "/api/workspace/state") => {
-                let Some(dir) = self.current_dir() else {
+                let Some(dir) = scoped_dir() else {
                     return DispatchResponse::err(400, "No active workspace");
                 };
                 let state: WorkspaceState = match serde_json::from_value(body) {
@@ -335,7 +418,7 @@ impl AppDispatcher {
                 }
             }
             ("GET", "/api/workspace/comments") => {
-                let Some(dir) = self.current_dir() else {
+                let Some(dir) = scoped_dir() else {
                     return DispatchResponse::err(400, "No active workspace");
                 };
                 let only_open = query_param(query, "status").as_deref() == Some("open");
@@ -348,7 +431,7 @@ impl AppDispatcher {
                 }
             }
             ("POST", "/api/workspace/comments") => {
-                let Some(dir) = self.current_dir() else {
+                let Some(dir) = scoped_dir() else {
                     return DispatchResponse::err(400, "No active workspace");
                 };
                 #[derive(Deserialize)]
@@ -374,7 +457,7 @@ impl AppDispatcher {
                 }
             }
             ("GET", "/api/workspace/issues") => {
-                let Some(dir) = self.current_dir() else {
+                let Some(dir) = scoped_dir() else {
                     return DispatchResponse::err(400, "No active workspace");
                 };
                 let board_filter = query_param(query, "board");
@@ -408,7 +491,7 @@ impl AppDispatcher {
                 }
             }
             ("POST", "/api/workspace/issues") => {
-                let Some(dir) = self.current_dir() else {
+                let Some(dir) = scoped_dir() else {
                     return DispatchResponse::err(400, "No active workspace");
                 };
                 #[derive(Deserialize)]
@@ -459,7 +542,7 @@ impl AppDispatcher {
                 }
             }
             ("GET", "/api/workspace/file") => {
-                let Some(dir) = self.current_dir() else {
+                let Some(dir) = scoped_dir() else {
                     return DispatchResponse::err(400, "No active workspace");
                 };
                 let Some(rel) = query_param(query, "path") else {
@@ -475,7 +558,7 @@ impl AppDispatcher {
                 }
             }
             ("POST", "/api/workspace/export/markdown") => {
-                let Some(dir) = self.current_dir() else {
+                let Some(dir) = scoped_dir() else {
                     return DispatchResponse::err(400, "No active workspace");
                 };
                 match load_workspace_bundle(&dir) {
@@ -495,7 +578,7 @@ impl AppDispatcher {
                 }
             }
             ("POST", "/api/workspace/export/zip") => {
-                let Some(dir) = self.current_dir() else {
+                let Some(dir) = scoped_dir() else {
                     return DispatchResponse::err(400, "No active workspace");
                 };
                 let include_svg = body
@@ -550,7 +633,7 @@ impl AppDispatcher {
             _ => {
                 // Dynamic issue item routes: `/api/workspace/issues/{id}`
                 if let Some(iid) = norm.strip_prefix("/api/workspace/issues/") {
-                    let Some(dir) = self.current_dir() else {
+                    let Some(dir) = scoped_dir() else {
                         return DispatchResponse::err(400, "No active workspace");
                     };
                     match method {
@@ -621,7 +704,7 @@ impl AppDispatcher {
                 }
                 // Dynamic comment item routes: `/api/workspace/comments/{id}`
                 if let Some(cid) = norm.strip_prefix("/api/workspace/comments/") {
-                    let Some(dir) = self.current_dir() else {
+                    let Some(dir) = scoped_dir() else {
                         return DispatchResponse::err(400, "No active workspace");
                     };
                     match method {

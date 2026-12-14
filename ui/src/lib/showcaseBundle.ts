@@ -3,6 +3,7 @@ import arch01 from '../../../examples/order-platform-showcase/01-architecture.ar
 import arch02 from '../../../examples/order-platform-showcase/02-jobs-timeline-seq.arch?raw';
 import arch03 from '../../../examples/order-platform-showcase/03-er-tables-docs.arch?raw';
 import arch04 from '../../../examples/order-platform-showcase/04-roadmap-board.arch?raw';
+import arch05 from '../../../examples/order-platform-showcase/05-ui-prototypes.arch?raw';
 import serviceIconsSvg from '../../../examples/order-platform-showcase/assets/service-icons.svg?raw';
 
 export const SHOWCASE_WORKSPACE_PATH = 'builtin://order-platform-showcase';
@@ -14,6 +15,7 @@ export const SHOWCASE_FILES: readonly [string, string][] = [
   ['02-jobs-timeline-seq.arch', arch02],
   ['03-er-tables-docs.arch', arch03],
   ['04-roadmap-board.arch', arch04],
+  ['05-ui-prototypes.arch', arch05],
 ];
 
 import type { CommentsStore } from '../types/arch';

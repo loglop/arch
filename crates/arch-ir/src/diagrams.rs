@@ -115,7 +115,7 @@ pub struct NodeIr {
     pub jira: Vec<String>,
     #[serde(default)]
     pub links: Vec<RefTarget>,
-    /// 节点下钻子图引用（指向另一张独立 graph/sequence/er/timeline/table/doc/board）
+    /// 节点下钻子图引用（指向另一张独立 graph/sequence/er/timeline/table/doc/board/ui）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drilldown: Option<RefTarget>,
     #[serde(default)]
@@ -573,7 +573,7 @@ pub struct MetricSpecIr {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ViewPanelIr {
-    /// "graph" | "sequence" | "er" | "timeline" | "table" | "doc"
+    /// "graph" | "sequence" | "er" | "timeline" | "table" | "doc" | "board" | "ui"
     pub kind: String,
     pub target_id: String,
     #[serde(default)]
@@ -671,4 +671,355 @@ fn default_board_kind() -> String {
 
 fn default_board_prefix() -> String {
     "ISS".to_string()
+}
+
+// ============================================================================
+// 7. Interactive UI Wireframe / Prototype (`ui`)
+// ============================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UiIr {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub screens: Vec<UiScreenIr>,
+    #[serde(default)]
+    pub choices: Vec<UiChoiceGroupIr>,
+    #[serde(default)]
+    pub span: Option<SourceSpan>,
+}
+
+impl UiIr {
+    /// 按 ID 查找屏幕定义
+    pub fn find_screen(&self, id: &str) -> Option<&UiScreenIr> {
+        self.screens.iter().find(|s| s.id == id)
+    }
+
+    /// 递归查找指定 ID 的 UI 组件节点（覆盖全部屏幕与任意层级的嵌套子组件）
+    pub fn find_node(&self, id: &str) -> Option<&UiNodeIr> {
+        fn find_in<'a>(nodes: &'a [UiNodeIr], target: &str) -> Option<&'a UiNodeIr> {
+            for n in nodes {
+                if n.id == target {
+                    return Some(n);
+                }
+                if let Some(found) = find_in(&n.children, target) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        for screen in &self.screens {
+            if let Some(found) = find_in(&screen.children, id) {
+                return Some(found);
+            }
+        }
+        None
+    }
+
+    /// 按先序深度优先遍历全部屏幕下的所有 UI 组件节点
+    pub fn visit_nodes<'a, F>(&'a self, f: &mut F)
+    where
+        F: FnMut(&'a UiNodeIr),
+    {
+        for screen in &self.screens {
+            screen.visit_nodes(f);
+        }
+    }
+
+    /// 按先序深度优先可变遍历全部屏幕下的所有 UI 组件节点（供编译期解析 `code_refs` 等使用）
+    pub fn visit_nodes_mut<F>(&mut self, f: &mut F)
+    where
+        F: FnMut(&mut UiNodeIr),
+    {
+        for screen in &mut self.screens {
+            screen.visit_nodes_mut(f);
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UiChoiceGroupIr {
+    pub id: String,
+    pub decision: String,
+    #[serde(default)]
+    pub screen: Option<String>,
+    #[serde(default)]
+    pub options: Vec<String>,
+    #[serde(default)]
+    pub span: Option<SourceSpan>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UiScreenIr {
+    pub id: String,
+    pub title: String,
+    /// "desktop" | "tablet" | "mobile" | "modal" | "drawer"
+    #[serde(default = "default_ui_device")]
+    pub device: String,
+    #[serde(default)]
+    pub badges: Vec<String>,
+    #[serde(default)]
+    pub note: Option<String>,
+    #[serde(default)]
+    pub links: Vec<RefTarget>,
+    #[serde(default)]
+    pub code: Vec<String>,
+    #[serde(default)]
+    pub code_refs: Vec<CodeAnchorIr>,
+    #[serde(default)]
+    pub when: Option<ConditionExpr>,
+    #[serde(default)]
+    pub choice: Option<NodeChoiceMeta>,
+    #[serde(default)]
+    pub children: Vec<UiNodeIr>,
+    #[serde(default)]
+    pub span: Option<SourceSpan>,
+}
+
+impl UiScreenIr {
+    /// 按先序深度优先遍历当前屏幕内的所有 UI 组件节点
+    pub fn visit_nodes<'a, F>(&'a self, f: &mut F)
+    where
+        F: FnMut(&'a UiNodeIr),
+    {
+        fn walk<'a, F: FnMut(&'a UiNodeIr)>(nodes: &'a [UiNodeIr], f: &mut F) {
+            for n in nodes {
+                f(n);
+                walk(&n.children, f);
+            }
+        }
+        walk(&self.children, f);
+    }
+
+    /// 按先序深度优先可变遍历当前屏幕内的所有 UI 组件节点
+    pub fn visit_nodes_mut<F>(&mut self, f: &mut F)
+    where
+        F: FnMut(&mut UiNodeIr),
+    {
+        fn walk<F: FnMut(&mut UiNodeIr)>(nodes: &mut [UiNodeIr], f: &mut F) {
+            for n in nodes {
+                f(n);
+                walk(&mut n.children, f);
+            }
+        }
+        walk(&mut self.children, f);
+    }
+}
+
+fn default_ui_device() -> String {
+    "desktop".to_string()
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UiTableDataIr {
+    #[serde(default)]
+    pub columns: Vec<String>,
+    #[serde(default)]
+    pub rows: Vec<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UiNodeIr {
+    pub id: String,
+    #[serde(default)]
+    pub explicit_id: bool,
+    pub kind: String,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub value: Option<String>,
+    #[serde(default)]
+    pub sub: Option<String>,
+    #[serde(default)]
+    pub variant: Option<String>,
+    #[serde(default)]
+    pub size: Option<String>,
+    #[serde(default)]
+    pub cols: Option<String>,
+    #[serde(default)]
+    pub gap: Option<u32>,
+    #[serde(default)]
+    pub span_cols: Option<u32>,
+    #[serde(default)]
+    pub align: Option<String>,
+    #[serde(default)]
+    pub placeholder: Option<String>,
+    #[serde(default)]
+    pub required: bool,
+    #[serde(default)]
+    pub checked: bool,
+    #[serde(default)]
+    pub disabled: bool,
+    #[serde(default)]
+    pub active: Option<String>,
+    #[serde(default)]
+    pub icon: Option<String>,
+    #[serde(default)]
+    pub items: Vec<String>,
+    #[serde(default)]
+    pub table: Option<UiTableDataIr>,
+    #[serde(default)]
+    pub media: Option<MediaRefIr>,
+    #[serde(default)]
+    pub go: Option<RefTarget>,
+    #[serde(default)]
+    pub badges: Vec<String>,
+    #[serde(default)]
+    pub note: Option<String>,
+    #[serde(default)]
+    pub links: Vec<RefTarget>,
+    #[serde(default)]
+    pub code: Vec<String>,
+    #[serde(default)]
+    pub code_refs: Vec<CodeAnchorIr>,
+    #[serde(default)]
+    pub when: Option<ConditionExpr>,
+    #[serde(default)]
+    pub choice: Option<NodeChoiceMeta>,
+    #[serde(default)]
+    pub children: Vec<UiNodeIr>,
+    #[serde(default)]
+    pub span: Option<SourceSpan>,
+}
+
+#[cfg(test)]
+mod ui_ir_tests {
+    use super::*;
+
+    #[test]
+    fn ui_ir_helpers_and_camel_case_json_contract() {
+        let mut ui = UiIr {
+            id: "checkout_ui".into(),
+            title: "Checkout Prototype".into(),
+            screens: vec![UiScreenIr {
+                id: "cart".into(),
+                title: "Cart".into(),
+                device: default_ui_device(),
+                badges: vec!["新开发".into()],
+                note: Some("Primary cart view".into()),
+                links: Vec::new(),
+                code: vec!["web:Cart.tsx:1-40".into()],
+                code_refs: Vec::new(),
+                when: None,
+                choice: None,
+                children: vec![UiNodeIr {
+                    id: "main_card".into(),
+                    explicit_id: true,
+                    kind: "card".into(),
+                    label: Some("Summary".into()),
+                    value: None,
+                    sub: None,
+                    variant: None,
+                    size: None,
+                    cols: Some("2fr 1fr".into()),
+                    gap: Some(12),
+                    span_cols: Some(2),
+                    align: Some("center".into()),
+                    placeholder: None,
+                    required: false,
+                    checked: false,
+                    disabled: false,
+                    active: None,
+                    icon: None,
+                    items: Vec::new(),
+                    table: Some(UiTableDataIr {
+                        columns: vec!["Item".into(), "Price".into()],
+                        rows: vec![vec!["Pro Plan".into(), "$29".into()]],
+                    }),
+                    media: None,
+                    go: Some(RefTarget {
+                        diagram: "checkout_ui".into(),
+                        element: Some("confirm".into()),
+                    }),
+                    badges: Vec::new(),
+                    note: None,
+                    links: Vec::new(),
+                    code: Vec::new(),
+                    code_refs: Vec::new(),
+                    when: None,
+                    choice: None,
+                    children: vec![UiNodeIr {
+                        id: "n_button_1".into(),
+                        explicit_id: false,
+                        kind: "button".into(),
+                        label: Some("Pay".into()),
+                        value: None,
+                        sub: None,
+                        variant: Some("primary".into()),
+                        size: None,
+                        cols: None,
+                        gap: None,
+                        span_cols: None,
+                        align: None,
+                        placeholder: None,
+                        required: false,
+                        checked: false,
+                        disabled: false,
+                        active: None,
+                        icon: None,
+                        items: Vec::new(),
+                        table: None,
+                        media: None,
+                        go: None,
+                        badges: Vec::new(),
+                        note: None,
+                        links: Vec::new(),
+                        code: Vec::new(),
+                        code_refs: Vec::new(),
+                        when: None,
+                        choice: None,
+                        children: Vec::new(),
+                        span: None,
+                    }],
+                    span: None,
+                }],
+                span: None,
+            }],
+            choices: vec![UiChoiceGroupIr {
+                id: "choice_0_pay".into(),
+                decision: "pay".into(),
+                screen: Some("cart".into()),
+                options: vec!["A".into(), "B".into()],
+                span: None,
+            }],
+            span: None,
+        };
+
+        assert!(ui.find_screen("cart").is_some());
+        assert!(ui.find_screen("missing").is_none());
+        assert_eq!(ui.find_node("main_card").unwrap().kind, "card");
+        assert_eq!(ui.find_node("n_button_1").unwrap().kind, "button");
+        assert!(ui.find_node("missing").is_none());
+
+        let mut visited = Vec::new();
+        ui.visit_nodes(&mut |n| visited.push(n.id.clone()));
+        assert_eq!(visited, vec!["main_card", "n_button_1"]);
+
+        ui.visit_nodes_mut(&mut |n| {
+            if n.id == "n_button_1" {
+                n.disabled = true;
+            }
+        });
+        assert!(ui.find_node("n_button_1").unwrap().disabled);
+
+        let val = serde_json::to_value(&ui).unwrap();
+        let card_json = &val["screens"][0]["children"][0];
+        assert_eq!(card_json["explicitId"], true);
+        assert_eq!(card_json["spanCols"], 2);
+        assert!(card_json.get("explicit_id").is_none());
+        assert!(card_json.get("span_cols").is_none());
+        assert!(card_json.get("codeRefs").is_some());
+        assert_eq!(card_json["table"]["columns"][0], "Item");
+        assert_eq!(card_json["table"]["rows"][0][1], "$29");
+
+        // Round-trip deserialize with omitted default fields
+        let minimal_screen: UiScreenIr =
+            serde_json::from_str(r#"{"id":"s1","title":"S1"}"#).unwrap();
+        assert_eq!(minimal_screen.device, "desktop");
+    }
 }

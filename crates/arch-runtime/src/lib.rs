@@ -16,7 +16,7 @@ use arch_compiler::compile_workspace_dir;
 use arch_ir::CommentResolution;
 use arch_ir::{
     BoardIr, CommentEntry, CommentTarget, CommentsStore, DecisionValue, IssueEntry, IssuesStore,
-    MetricSpecIr, RefTarget, SourceSpan, WorkspaceIr, WorkspaceState,
+    MetricSpecIr, RefTarget, SourceSpan, UiIr, UiNodeIr, WorkspaceIr, WorkspaceState,
 };
 #[cfg(feature = "fs")]
 use chrono::Utc;
@@ -597,6 +597,15 @@ fn find_target_span(ir: &WorkspaceIr, target: &CommentTarget) -> Option<SourceSp
                     return seq.span.clone();
                 }
             }
+            if let Some(ui) = ir.uis.iter().find(|u| u.id == *diagram) {
+                if let Some(screen) = ui.find_screen(id) {
+                    return screen.span.clone().or_else(|| ui.span.clone());
+                }
+                if let Some(node) = ui.find_node(id) {
+                    return node.span.clone().or_else(|| ui.span.clone());
+                }
+                return ui.span.clone();
+            }
             None
         }
         CommentTarget::Group { diagram, id } => ir
@@ -654,6 +663,12 @@ fn find_target_span(ir: &WorkspaceIr, target: &CommentTarget) -> Option<SourceSp
                     .iter()
                     .find(|g| g.id == *diagram)
                     .and_then(|g| g.span.clone())
+                    .or_else(|| {
+                        ir.uis
+                            .iter()
+                            .find(|u| u.id == *diagram)
+                            .and_then(|u| u.span.clone())
+                    })
             }
         }
     }
@@ -702,17 +717,62 @@ fn eval_metric(
             })
             .count(),
         "active_nodes" => {
-            let g_opt = m
+            if let Some(id) = m.diagram_id.as_deref() {
+                if let Some(g) = ir.graphs.iter().find(|g| g.id == id) {
+                    return g
+                        .nodes
+                        .iter()
+                        .filter(|n| n.when.as_ref().is_none_or(|w| w.evaluate(decisions)))
+                        .filter(|n| match (m.filter_field.as_deref(), m.filter_value.as_deref()) {
+                            (Some("badge"), Some(v)) => n.badges.iter().any(|b| b == v),
+                            _ => true,
+                        })
+                        .count();
+                }
+                if let Some(ui) = ir.uis.iter().find(|u| u.id == id) {
+                    return count_active_ui_nodes(
+                        ui,
+                        decisions,
+                        m.filter_field.as_deref(),
+                        m.filter_value.as_deref(),
+                    );
+                }
+                return 0;
+            }
+            if let Some(g) = ir.graphs.first() {
+                return g
+                    .nodes
+                    .iter()
+                    .filter(|n| n.when.as_ref().is_none_or(|w| w.evaluate(decisions)))
+                    .filter(|n| match (m.filter_field.as_deref(), m.filter_value.as_deref()) {
+                        (Some("badge"), Some(v)) => n.badges.iter().any(|b| b == v),
+                        _ => true,
+                    })
+                    .count();
+            }
+            if let Some(ui) = ir.uis.first() {
+                return count_active_ui_nodes(
+                    ui,
+                    decisions,
+                    m.filter_field.as_deref(),
+                    m.filter_value.as_deref(),
+                );
+            }
+            0
+        }
+        "active_screens" | "screens" => {
+            let ui_opt = m
                 .diagram_id
                 .as_deref()
-                .and_then(|id| ir.graphs.iter().find(|g| g.id == id))
-                .or_else(|| ir.graphs.first());
-            let Some(g) = g_opt else { return 0 };
-            g.nodes
+                .and_then(|id| ir.uis.iter().find(|u| u.id == id))
+                .or_else(|| ir.uis.first());
+            let Some(ui) = ui_opt else { return 0 };
+            ui.screens
                 .iter()
-                .filter(|n| n.when.as_ref().is_none_or(|w| w.evaluate(decisions)))
-                .filter(|n| match (m.filter_field.as_deref(), m.filter_value.as_deref()) {
-                    (Some("badge"), Some(v)) => n.badges.iter().any(|b| b == v),
+                .filter(|s| s.when.as_ref().is_none_or(|w| w.evaluate(decisions)))
+                .filter(|s| match (m.filter_field.as_deref(), m.filter_value.as_deref()) {
+                    (Some("badge"), Some(v)) => s.badges.iter().any(|b| b == v),
+                    (Some("device"), Some(v)) => s.device == v,
                     _ => true,
                 })
                 .count()
@@ -764,6 +824,58 @@ fn eval_metric(
         }
         _ => 0,
     }
+}
+
+fn count_active_ui_nodes(
+    ui: &UiIr,
+    decisions: &BTreeMap<String, DecisionValue>,
+    filter_field: Option<&str>,
+    filter_value: Option<&str>,
+) -> usize {
+    fn walk_nodes(
+        nodes: &[UiNodeIr],
+        decisions: &BTreeMap<String, DecisionValue>,
+        filter_field: Option<&str>,
+        filter_value: Option<&str>,
+    ) -> usize {
+        let mut count = 0usize;
+        for n in nodes {
+            if !n.when.as_ref().is_none_or(|w| w.evaluate(decisions)) {
+                continue;
+            }
+            let matched = match (filter_field, filter_value) {
+                (Some("badge"), Some(v)) => n.badges.iter().any(|b| b == v),
+                (Some("kind"), Some(v)) => n.kind == v,
+                (Some("device"), Some(_)) => false,
+                _ => true,
+            };
+            if matched {
+                count += 1;
+            }
+            count += walk_nodes(&n.children, decisions, filter_field, filter_value);
+        }
+        count
+    }
+
+    let mut total = 0usize;
+    for screen in &ui.screens {
+        if !screen.when.as_ref().is_none_or(|w| w.evaluate(decisions)) {
+            continue;
+        }
+        let screen_matched = match (filter_field, filter_value) {
+            (Some("badge"), Some(v)) => screen.badges.iter().any(|b| b == v),
+            (Some("kind"), Some(v)) => v == "screen",
+            (Some("device"), Some(v)) => screen.device == v,
+            _ => true,
+        };
+        if screen_matched {
+            total += 1;
+        }
+        if filter_field != Some("device") {
+            total += walk_nodes(&screen.children, decisions, filter_field, filter_value);
+        }
+    }
+    total
 }
 
 pub fn export_markdown(
@@ -984,6 +1096,164 @@ view main "Main" {
         assert!(reopened.resolution.is_none());
 
         assert!(delete_issue(&dir, "bug-002").unwrap());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ui_comment_spans_metrics_and_markdown_export_work() {
+        let dir = std::env::temp_dir().join(format!("arch_ui_runtime_test_{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("workspace.arch"),
+            r#"
+workspace "UI Runtime Test" {
+  badge 新开发 { color: red }
+  badge 复用   { color: green }
+}
+decision mode "模式" {
+  default: unified
+  options {
+    unified "统一"
+    split   "分账"
+  }
+}
+ui order_ui "订单工作台原型" {
+  screen workbench "订单列表" [复用] {
+    device: desktop
+    note: "主工作台，详见 @order_ui#create_drawer"
+    header {
+      heading "订单管理"
+      button create_btn "新建订单" [新开发] { variant: primary, go: #create_drawer }
+    }
+    choice mode {
+      option unified {
+        stat unified_stat "今日订单" "128" [复用]
+      }
+      option split {
+        stat split_stat "分账笔数" "64" [新开发]
+      }
+    }
+    table order_tbl "订单明细" {
+      columns: [订单号, 状态]
+      | ORD-1001 | 待发货 |
+    }
+  }
+  screen create_drawer "新建订单抽屉" [新开发] {
+    device: drawer
+    input customer_name "客户名称" { required, placeholder: "请输入" }
+    button submit_btn "提交" { variant: primary, go: #workbench }
+  }
+}
+view main "主屏" {
+  metrics {
+    "新开发UI" = count(order_ui.active_nodes where badge == 新开发)
+    "按钮数"   = count(order_ui.active_nodes where kind == button)
+    "抽屉屏"   = count(order_ui.active_nodes where device == drawer)
+    "总屏数"   = count(order_ui.active_screens)
+  }
+  layout: grid(cols: "1fr", gap: 12) {
+    panel ui(order_ui) { at: [1, 1] }
+  }
+}
+"#,
+        )
+        .unwrap();
+
+        let bundle = load_workspace_bundle(&dir).unwrap();
+        assert!(!bundle.ir.has_errors(), "diags: {:?}", bundle.ir.diagnostics);
+
+        // Metrics with default mode = unified:
+        // badge == 新开发: create_btn (node) + create_drawer (screen) = 2
+        assert_eq!(bundle.metrics["main"][0].value, 2);
+        // kind == button: create_btn + submit_btn = 2
+        assert_eq!(bundle.metrics["main"][1].value, 2);
+        // device == drawer: create_drawer = 1
+        assert_eq!(bundle.metrics["main"][2].value, 1);
+        // active_screens: workbench + create_drawer = 2
+        assert_eq!(bundle.metrics["main"][3].value, 2);
+
+        // Switching mode = split activates split_stat [新开发] -> count becomes 3
+        let mut split_decisions = bundle.state.decisions.clone();
+        split_decisions.insert("mode".into(), DecisionValue::String("split".into()));
+        let split_metrics = compute_all_view_metrics(&bundle.ir, &split_decisions);
+        assert_eq!(split_metrics["main"][0].value, 3);
+
+        // Comment span lookup for screen, nested node, and fallback to ui span
+        let c1 = add_comment(
+            &dir,
+            CommentTarget::Node {
+                diagram: "order_ui".into(),
+                id: "create_drawer".into(),
+            },
+            "抽屉宽度建议 520px".into(),
+            Some("ux".into()),
+            BTreeMap::new(),
+        )
+        .unwrap();
+        let c2 = add_comment(
+            &dir,
+            CommentTarget::Node {
+                diagram: "order_ui".into(),
+                id: "create_btn".into(),
+            },
+            "主按钮文案调整".into(),
+            Some("pm".into()),
+            BTreeMap::new(),
+        )
+        .unwrap();
+        let c3 = add_comment(
+            &dir,
+            CommentTarget::Node {
+                diagram: "order_ui".into(),
+                id: "nonexistent_elem".into(),
+            },
+            "兜底定位到 ui 块".into(),
+            None,
+            BTreeMap::new(),
+        )
+        .unwrap();
+
+        let reloaded = load_workspace_bundle(&dir).unwrap();
+        let enriched = enrich_comments(&reloaded.ir, &reloaded.comments, true);
+        let span_of = |cid: &str| {
+            enriched
+                .iter()
+                .find(|c| c.entry.id == cid)
+                .and_then(|c| c.source_span.as_ref())
+                .cloned()
+        };
+        let s_drawer = span_of(&c1.id).expect("drawer screen span");
+        let s_btn = span_of(&c2.id).expect("button node span");
+        let s_fallback = span_of(&c3.id).expect("fallback ui span");
+        assert!(s_btn.line < s_drawer.line);
+        assert!(s_fallback.line < s_btn.line);
+
+        // Single Markdown + ZIP bundle export
+        let single_md = export_markdown_with_issues(
+            &reloaded.ir,
+            &reloaded.state.decisions,
+            &reloaded.comments,
+            &reloaded.issues,
+        );
+        assert!(single_md.contains("订单工作台原型"));
+        assert!(single_md.contains("`desktop`"));
+        assert!(single_md.contains("`drawer`"));
+        assert!(single_md.contains("| 订单号 | 状态 |"));
+        assert!(single_md.contains("| ORD-1001 | 待发货 |"));
+        assert!(single_md.contains("页面流转导航"));
+        assert!(single_md.contains("新建订单"));
+        assert!(single_md.contains("抽屉宽度建议 520px"));
+
+        let exp = build_export_bundle(
+            &reloaded.ir,
+            &reloaded.state.decisions,
+            &reloaded.comments,
+            &ExportOptions::default(),
+        );
+        assert!(exp.files.iter().any(|f| f.rel_path.ends_with("/order_ui.md")));
+        let zip_bytes = export_zip_bytes(&exp).expect("zip bytes");
+        assert!(!zip_bytes.is_empty());
+
         let _ = fs::remove_dir_all(&dir);
     }
 }

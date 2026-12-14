@@ -154,6 +154,8 @@ pub struct WorkspaceIr {
     #[serde(default)]
     pub boards: Vec<BoardIr>,
     #[serde(default)]
+    pub uis: Vec<UiIr>,
+    #[serde(default)]
     pub views: Vec<ViewIr>,
     #[serde(default)]
     pub diagnostics: Vec<Diagnostic>,

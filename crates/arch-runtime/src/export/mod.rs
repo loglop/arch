@@ -219,6 +219,15 @@ pub fn build_export_bundle_with_issues(
             },
         );
     }
+    for u in &ir.uis {
+        routes.insert(
+            u.id.clone(),
+            DiagramRoute {
+                title: u.title.clone(),
+                rel_md_path: format!("{DIR_MODELS}/{}.md", u.id),
+            },
+        );
+    }
 
     // 2. Try rendering static SVGs for diagram types (Plan B -> fallback Plan A)
     let mut svg_files: Vec<ExportFile> = Vec::new();
@@ -391,6 +400,22 @@ pub fn build_export_bundle_with_issues(
             items,
         });
     }
+    if !ir.uis.is_empty() {
+        nav_groups.push(ExportNavGroup {
+            title: "界面原型".into(),
+            items: ir
+                .uis
+                .iter()
+                .map(|u| ExportNavItem {
+                    id: u.id.clone(),
+                    kind: "ui".into(),
+                    title: u.title.clone(),
+                    path: format!("{DIR_MODELS}/{}.md", u.id),
+                    has_svg: false,
+                })
+                .collect(),
+        });
+    }
 
     // 4. Render all standard GFM Markdown files
     let ctx = markdown::MarkdownContext {
@@ -435,6 +460,10 @@ pub fn build_export_bundle_with_issues(
     for d in &ir.docs {
         let p = format!("{DIR_DOCS}/{}.md", d.id);
         md_files.push((p.clone(), markdown::render_doc_md(&ctx, d, &p)));
+    }
+    for u in &ir.uis {
+        let p = format!("{DIR_MODELS}/{}.md", u.id);
+        md_files.push((p.clone(), markdown::render_ui_md(&ctx, u, &p)));
     }
 
     // 5. Assemble final file list
@@ -497,6 +526,34 @@ pub fn build_export_bundle_with_issues(
                         referenced.insert((m.mount, m.path));
                     }
                 });
+            }
+            for u in &ir.uis {
+                for s in &u.screens {
+                    if let Some(note) = &s.note {
+                        for m in parse_inline_media_refs(note) {
+                            referenced.insert((m.mount, m.path));
+                        }
+                    }
+                    s.visit_nodes(&mut |n| {
+                        if let Some(m) = &n.media {
+                            referenced.insert((m.mount.clone(), m.path.clone()));
+                        }
+                        if let Some(note) = &n.note {
+                            for m in parse_inline_media_refs(note) {
+                                referenced.insert((m.mount, m.path));
+                            }
+                        }
+                        if let Some(tbl) = &n.table {
+                            for row in &tbl.rows {
+                                for cell in row {
+                                    for m in parse_inline_media_refs(cell) {
+                                        referenced.insert((m.mount, m.path));
+                                    }
+                                }
+                            }
+                        }
+                    });
+                }
             }
             for (mount, rel_path) in referenced {
                 if let Some(mount_rel) = ir.meta.assets.get(&mount)

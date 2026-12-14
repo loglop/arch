@@ -41,8 +41,10 @@ interface BoardViewProps {
   ir: WorkspaceIr;
   decisions: Record<string, DecisionValue>;
   issues: IssueEntry[];
+  inline?: boolean;
+  readOnly?: boolean;
   onJumpRef: (ref: RefTarget) => void;
-  onCreateIssue: (payload: {
+  onCreateIssue?: (payload: {
     boardId: string;
     title: string;
     column: string;
@@ -52,7 +54,7 @@ interface BoardViewProps {
     reproSteps: string | null;
     target: RefTarget | null;
   }) => Promise<void>;
-  onUpdateIssue: (
+  onUpdateIssue?: (
     id: string,
     patch: {
       title?: string;
@@ -65,7 +67,7 @@ interface BoardViewProps {
       resolution?: string | null;
     }
   ) => Promise<void>;
-  onDeleteIssue: (id: string) => Promise<void>;
+  onDeleteIssue?: (id: string) => Promise<void>;
 }
 
 const COL_DOT_STYLES: Record<string, { dot: string; headerBg: string; border: string; badge: string }> = {
@@ -241,6 +243,8 @@ export function BoardView({
   ir,
   decisions,
   issues,
+  inline = false,
+  readOnly = false,
   onJumpRef,
   onCreateIssue,
   onUpdateIssue,
@@ -377,11 +381,13 @@ export function BoardView({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!formTitle.trim() || submitting) return;
+    if (editingItem && !onUpdateIssue) return;
+    if (!editingItem && !onCreateIssue) return;
     setSubmitting(true);
     try {
       const target = parseTargetKey(formTargetKey);
       if (editingItem) {
-        await onUpdateIssue(editingItem.id, {
+        await onUpdateIssue?.(editingItem.id, {
           title: formTitle.trim(),
           column: formColumn,
           priority: formPriority,
@@ -392,7 +398,7 @@ export function BoardView({
           resolution: formResolution.trim() || null,
         });
       } else {
-        await onCreateIssue({
+        await onCreateIssue?.({
           boardId: board.id,
           title: formTitle.trim(),
           column: formColumn,
@@ -410,7 +416,7 @@ export function BoardView({
   };
 
   const handleMoveColumn = async (item: IssueEntry, nextColId: string) => {
-    if (item.column === nextColId || busyId) return;
+    if (item.column === nextColId || busyId || !onUpdateIssue) return;
     setBusyId(item.id);
     try {
       await onUpdateIssue(item.id, { column: nextColId });
@@ -419,8 +425,10 @@ export function BoardView({
     }
   };
 
+  const isReadOnly = readOnly || !onCreateIssue || !onUpdateIssue;
+
   const handleConfirmDelete = async () => {
-    if (!deleteTargetId || submitting) return;
+    if (!deleteTargetId || submitting || !onDeleteIssue) return;
     setSubmitting(true);
     try {
       await onDeleteIssue(deleteTargetId);
@@ -444,6 +452,7 @@ export function BoardView({
       <div
         key={col.id}
         onDragOver={(e) => {
+          if (isReadOnly) return;
           e.preventDefault();
           setDragOverCol(col.id);
         }}
@@ -451,6 +460,7 @@ export function BoardView({
           if (dragOverCol === col.id) setDragOverCol(null);
         }}
         onDrop={(e) => {
+          if (isReadOnly) return;
           e.preventDefault();
           setDragOverCol(null);
           const id = e.dataTransfer.getData('text/plain') || dragItemId;
@@ -460,32 +470,34 @@ export function BoardView({
             void handleMoveColumn(found, col.id);
           }
         }}
-        className={`flex min-w-[270px] flex-1 flex-col rounded-xl border bg-slate-50/70 transition-colors ${
+        className={`flex ${inline ? 'min-w-[228px]' : 'min-w-[270px]'} flex-1 flex-col rounded-xl border bg-slate-50/70 transition-colors ${
           isDropTarget ? 'border-blue-400 bg-blue-50/40 ring-2 ring-blue-200/70' : 'border-slate-200'
         }`}
       >
-        <div className={`flex items-center justify-between rounded-t-xl border-b px-3 py-2.5 ${palette.headerBg} ${palette.border}`}>
+        <div className={`flex items-center justify-between rounded-t-xl border-b px-3 py-2 ${palette.headerBg} ${palette.border}`}>
           <div className="flex items-center gap-2 min-w-0">
             <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${palette.dot}`} aria-hidden="true" />
             <span className="truncate text-xs font-semibold text-slate-800">{col.title}</span>
-            <span className={`rounded-full px-1.5 py-0.5 text-[11px] font-semibold ${palette.badge}`}>
+            <span className={`rounded-full px-1.5 py-0.5 text-[11px] font-semibold tabular-nums ${palette.badge}`}>
               {colItems.length}
             </span>
           </div>
-          <button
-            type="button"
-            onClick={() => openCreateModal(col.id)}
-            aria-label={`在「${col.title}」中新建条目`}
-            className="inline-flex h-6 w-6 items-center justify-center rounded-md text-slate-500 hover:bg-white/80 hover:text-slate-900 cursor-pointer"
-          >
-            <Plus size={14} aria-hidden="true" />
-          </button>
+          {!isReadOnly && (
+            <button
+              type="button"
+              onClick={() => openCreateModal(col.id)}
+              aria-label={`在「${col.title}」中新建条目`}
+              className="inline-flex h-6 w-6 items-center justify-center rounded-md text-slate-500 hover:bg-white/80 hover:text-slate-900 cursor-pointer"
+            >
+              <Plus size={14} aria-hidden="true" />
+            </button>
+          )}
         </div>
 
         <div className="flex-1 space-y-2.5 overflow-y-auto p-2.5">
           {colItems.length === 0 ? (
-            <div className="rounded-lg border border-dashed border-slate-200 bg-white/60 px-3 py-6 text-center text-xs text-slate-400">
-              暂无条目，可点击右上角 + 录入或拖拽卡片到此列
+            <div className="rounded-lg border border-dashed border-slate-200 bg-white/60 px-3 py-5 text-center text-xs text-slate-400">
+              {isReadOnly ? '暂无条目' : '暂无条目，可点击右上角 + 录入或拖拽卡片到此列'}
             </div>
           ) : (
             colItems.map((item) => {
@@ -493,8 +505,9 @@ export function BoardView({
               return (
                 <article
                   key={item.id}
-                  draggable={!isMoving}
+                  draggable={!isReadOnly && !isMoving}
                   onDragStart={(e) => {
+                    if (isReadOnly) return;
                     setDragItemId(item.id);
                     e.dataTransfer.setData('text/plain', item.id);
                     e.dataTransfer.effectAllowed = 'move';
@@ -503,7 +516,7 @@ export function BoardView({
                     setDragItemId(null);
                     setDragOverCol(null);
                   }}
-                  className={`group rounded-xl border border-slate-200 bg-white p-3 shadow-2xs transition hover:border-slate-300 hover:shadow-sm ${
+                  className={`group rounded-xl border border-slate-200 bg-white p-3 shadow-2xs transition-colors hover:border-slate-300 ${
                     isMoving ? 'opacity-60' : ''
                   }`}
                 >
@@ -516,42 +529,50 @@ export function BoardView({
                         {item.priority}
                       </span>
                     </div>
-                    <div className="flex items-center gap-1">
-                      <button
-                        type="button"
-                        onClick={() => openEditModal(item)}
-                        aria-label={`编辑 ${item.id}`}
-                        className="inline-flex h-6 w-6 items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer"
-                      >
-                        <PencilSimple size={13} aria-hidden="true" />
-                      </button>
-                      {nextCol && (
+                    {!isReadOnly && (
+                      <div className="flex items-center gap-1">
                         <button
                           type="button"
-                          disabled={isMoving}
-                          aria-busy={isMoving}
-                          onClick={() => void handleMoveColumn(item, nextCol.id)}
-                          aria-label={`推进至 ${nextCol.title}`}
-                          className="inline-flex items-center gap-0.5 rounded-md border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-medium text-slate-600 hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700 disabled:opacity-50 cursor-pointer"
+                          onClick={() => openEditModal(item)}
+                          aria-label={`编辑 ${item.id}`}
+                          className="inline-flex h-6 w-6 items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer"
                         >
-                          {isMoving ? (
-                            <CircleNotch size={11} className="animate-spin" aria-hidden="true" />
-                          ) : (
-                            <ArrowRight size={11} aria-hidden="true" />
-                          )}
-                          <span>{nextCol.title}</span>
+                          <PencilSimple size={13} aria-hidden="true" />
                         </button>
-                      )}
-                    </div>
+                        {nextCol && (
+                          <button
+                            type="button"
+                            disabled={isMoving}
+                            aria-busy={isMoving}
+                            onClick={() => void handleMoveColumn(item, nextCol.id)}
+                            aria-label={`推进至 ${nextCol.title}`}
+                            className="inline-flex items-center gap-0.5 rounded-md border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-medium text-slate-600 hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700 disabled:opacity-50 cursor-pointer"
+                          >
+                            {isMoving ? (
+                              <CircleNotch size={11} className="animate-spin" aria-hidden="true" />
+                            ) : (
+                              <ArrowRight size={11} aria-hidden="true" />
+                            )}
+                            <span>{nextCol.title}</span>
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() => openEditModal(item)}
-                    className="block w-full text-left text-[13px] font-semibold leading-snug text-slate-900 hover:text-blue-700 cursor-pointer"
-                  >
-                    {item.title}
-                  </button>
+                  {isReadOnly ? (
+                    <div className="text-[13px] font-semibold leading-snug text-slate-900">
+                      {item.title}
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => openEditModal(item)}
+                      className="block w-full text-left text-[13px] font-semibold leading-snug text-slate-900 hover:text-blue-700 cursor-pointer"
+                    >
+                      {item.title}
+                    </button>
+                  )}
 
                   {item.description && (
                     <p className="mt-1.5 line-clamp-2 text-xs leading-relaxed text-slate-600">
@@ -635,21 +656,29 @@ export function BoardView({
   return (
     <div className="flex h-full flex-col bg-white">
       {/* Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-slate-200 bg-white px-4 py-3">
+      <div
+        className={`flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white ${
+          inline ? 'px-3 py-2' : 'px-4 py-3'
+        }`}
+      >
         <div className="flex items-center gap-2.5">
-          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-slate-100 text-slate-700">
-            {isBugBoard ? <Bug size={18} aria-hidden="true" /> : <Kanban size={18} aria-hidden="true" />}
-          </div>
+          {!inline && (
+            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-slate-100 text-slate-700">
+              {isBugBoard ? <Bug size={18} aria-hidden="true" /> : <Kanban size={18} aria-hidden="true" />}
+            </div>
+          )}
           <div>
             <div className="flex items-center gap-2">
-              <h3 className="text-sm font-semibold text-slate-900">{board.title}</h3>
-              <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600">
+              {!inline && <h3 className="text-sm font-semibold text-slate-900">{board.title}</h3>}
+              <span className="text-[12px] font-medium text-slate-500 tabular-nums">
                 未闭环 {openCount} / 总计 {allItems.length}
               </span>
             </div>
-            <p className="text-[11px] text-slate-500">
-              支持直接录入、编辑与拖拽切列，实时落盘至 .arch/issues.json（Agent 可经 arch issues 消费）
-            </p>
+            {!isReadOnly && (
+              <p className="text-[11px] text-slate-500">
+                支持直接录入、编辑与拖拽切列，实时落盘至 .arch/issues.json（Agent 可经 arch issues 消费）
+              </p>
+            )}
           </div>
         </div>
 
@@ -665,7 +694,7 @@ export function BoardView({
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="搜索编号 / 标题 / 复现..."
-              className="w-44 rounded-lg border border-slate-200 bg-white py-1.5 pr-2.5 pl-8 text-xs text-slate-800 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none"
+              className={`${inline ? 'w-36' : 'w-44'} rounded-lg border border-slate-200 bg-white py-1.5 pr-2.5 pl-8 text-xs text-slate-800 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none`}
             />
           </div>
 
@@ -691,19 +720,21 @@ export function BoardView({
             />
           )}
 
-          <button
-            type="button"
-            onClick={() => openCreateModal()}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white shadow-xs hover:bg-slate-800 focus-visible:outline-2 focus-visible:outline-blue-500 cursor-pointer"
-          >
-            <Plus size={14} weight="bold" aria-hidden="true" />
-            <span>{isBugBoard ? '录入 Bug' : '新建条目'}</span>
-          </button>
+          {!isReadOnly && (
+            <button
+              type="button"
+              onClick={() => openCreateModal()}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white shadow-xs hover:bg-slate-800 focus-visible:outline-2 focus-visible:outline-blue-500 cursor-pointer"
+            >
+              <Plus size={14} weight="bold" aria-hidden="true" />
+              <span>{isBugBoard ? '录入 Bug' : '新建条目'}</span>
+            </button>
+          )}
         </div>
       </div>
 
       {/* Kanban Columns */}
-      <div className="flex flex-1 gap-3.5 overflow-x-auto p-4">
+      <div className={`flex flex-1 gap-3 overflow-x-auto ${inline ? 'p-3' : 'p-4'}`}>
         {board.columns.map((col, idx) => renderColumn(col, idx))}
       </div>
 

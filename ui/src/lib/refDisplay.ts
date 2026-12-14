@@ -5,6 +5,7 @@
  */
 import type { ComponentType } from 'react';
 import {
+  Browsers,
   Database,
   FileText,
   FlowArrow,
@@ -14,9 +15,10 @@ import {
   Timer,
 } from '@phosphor-icons/react';
 import type { DocBlockIr, RefTarget, TableIr, TableRowIr, WorkspaceIr } from '../types/arch';
+import { findUiElement, uiNodeDisplayTitle } from './eval';
 import { formatMessage, getActiveLocale, type Locale } from './i18n';
 
-export type RefKind = 'graph' | 'timeline' | 'table' | 'er' | 'sequence' | 'doc' | 'other';
+export type RefKind = 'graph' | 'timeline' | 'table' | 'er' | 'sequence' | 'doc' | 'ui' | 'other';
 
 export interface RefIconProps {
   size?: number;
@@ -165,6 +167,8 @@ function defaultKindLabel(kind: RefKind, locale: Locale): string {
       return formatMessage(locale, 'ref.kindSequence');
     case 'doc':
       return formatMessage(locale, 'ref.kindDoc');
+    case 'ui':
+      return formatMessage(locale, 'ref.kindUi');
     default:
       return formatMessage(locale, 'ref.kindOther');
   }
@@ -193,6 +197,10 @@ export function resolveRefDisplay(
   const er = !g && !t && !tb ? ir.ers.find((x) => x.id === ref.diagram) : undefined;
   const seq = !g && !t && !tb && !er ? ir.sequences.find((x) => x.id === ref.diagram) : undefined;
   const doc = !g && !t && !tb && !er && !seq ? ir.docs.find((x) => x.id === ref.diagram) : undefined;
+  const ui =
+    !g && !t && !tb && !er && !seq && !doc
+      ? (ir.uis ?? []).find((x) => x.id === ref.diagram)
+      : undefined;
 
   if (g) {
     kind = 'graph';
@@ -280,6 +288,22 @@ export function resolveRefDisplay(
     if (ref.element) {
       const blk = findDocBlock(doc.blocks, ref.element);
       elementTitle = blk?.title ?? ref.element;
+    }
+  } else if (ui) {
+    kind = 'ui';
+    Icon = Browsers;
+    diagramTitle = ui.title;
+    siblingTitles = (ir.uis ?? []).map((x) => x.title);
+    sameKindCount = (ir.uis ?? []).length;
+    if (ref.element) {
+      const hit = findUiElement(ui, ref.element);
+      if (hit?.type === 'screen') {
+        elementTitle = hit.screen.title;
+      } else if (hit?.type === 'node') {
+        elementTitle = uiNodeDisplayTitle(hit.node);
+      } else {
+        elementTitle = ref.element;
+      }
     }
   }
 

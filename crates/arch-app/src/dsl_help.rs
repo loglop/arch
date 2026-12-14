@@ -30,7 +30,8 @@ pub const DSL_TOPICS: &[DslTopic] = &[
 ## 1. 工作区文件组织
 - 一个 Arch 工作区是包含若干 `.arch` 文件的目录（递归深度 <= 3，自动忽略 `.` 开头目录、`node_modules`、`target`）。
 - 编译器自动将 `workspace.arch` 排在最前加载，其余 `.arch` 文件按路径字典序拼接编译。
-- 推荐按职责拆文件：`workspace.arch`（元信息/决策/预设/视图）、`01-*.arch`（主流程）、`02-*.arch`（拓扑/时间轴/时序）、`03-*.arch`（ER/清册表/说明文档）。
+- 推荐按职责拆文件：`workspace.arch`（元信息/决策/预设/视图）、`01-*.arch`（主流程）、`02-*.arch`（拓扑/时间轴/时序）、`03-*.arch`（ER/清册表/说明文档）、`04-*.arch`（看板）、`05-*.arch`（交互 UI 原型）。
+- 内置 8 类视图：`graph`（架构/流程图）、`sequence`（时序图）、`er`（数据模型 ER）、`timeline`（时间轴/甘特图）、`table`（联动清册表）、`doc`（架构文档与动态图表）、`board`（交互看板）、`ui`（交互式 UI/UX 原型线框图）。
 - 注释支持 `// 行注释` 与 `/* 块注释 */`。
 
 ## 2. 核心建模铁律（Branch-as-Node）
@@ -114,7 +115,7 @@ workspace "工作区中文标题" {
         id: "code",
         aliases: &["code_anchor", "anchor", "anchors", "git"],
         title: "code 精确行号代码锚点与 GitHub / GHE 全视图跳转",
-        summary: "配置 GitHub / 企业 GHE 仓库别名，在全部 7 类视图与文档中精确锚定文件与行号范围",
+        summary: "配置 GitHub / 企业 GHE 仓库别名，在全部 8 类视图与文档中精确锚定文件与行号范围",
         body: r#"# code 精确行号代码锚点（全视图与文档通用）
 
 ## 1. 在 `workspace.arch` 中声明仓库（GitHub / 企业 GHE）
@@ -146,8 +147,8 @@ workspace "项目标题" {
 - 单仓缺省路径（当存在 `default` 或仅声明 1 个仓库且含 `/`）：`"src/main.rs:10-25"`
 - 旧式纯类名或路由（如 `"OrderService.java"`、`"POST /ops/sync"`）：自动降级为纯文本展示，不产生 404 假链接。
 
-## 3. 全 7 类视图与文档接入方式
-1. **结构化 `code: [...]` 属性**：支持 `graph` 节点、`sequence` 参与方与消息、`er` 实体、`timeline` 任务条、`board` 种子卡片；`table` 行尾支持 `@code("...")`。
+## 3. 全 8 类视图与文档接入方式
+1. **结构化 `code: [...]` 属性**：支持 `graph` 节点、`sequence` 参与方与消息、`er` 实体、`timeline` 任务条、`board` 种子卡片、`ui` 屏幕与组件节点；`table` 行尾支持 `@code("...")`。
 2. **正文内联 `@code(...)` 芯片**：支持 `doc`（`markdown` / `callout` / `row`）、`table` 单元格、以及所有图元的 `note` / `risk` / `sub` / `meta` / `description` / `repro_steps` 正文：
    ```arch
    callout info "核心实现定位" {
@@ -259,7 +260,7 @@ graph checkout_flow "订单履约架构图" {
 
 ## 结构化摘要（`meta`）、子图下钻（`drilldown`）与自动反向引用（Backlinks）
 - 在节点中使用 `meta { 键: "值" }` 可按声明顺序在卡片正面渲染结构化摘要行（如 `范围` / `关系` / `输出`），同时在检视器、SVG 与 Markdown 导出中完整保留。
-- **节点子图下钻（`drilldown` / `subgraph`）**：对内部含多步流转或分支的复合节点，可声明 `drilldown: @<diagram_id>`（或 `@<diagram_id>#<elem>`），指向另一张独立 `graph`/`sequence`/`er`/`timeline`/`table`/`doc`/`board`。画布卡片自动呈现双层背板与底部通栏子图入口（单击底栏原位下钻，双击节点仍打开详情与评论），并自带顶栏面包屑返回与默认收起的大纲层级归属；由于子图为独立图谱，父图 `metrics` 与 `chart` 工量统计不会重复叠加子图节点。编译器自动校验目标存在性、拦截自引用（`error`）并告警跨图循环下钻（`warning`）。
+- **节点子图下钻（`drilldown` / `subgraph`）**：对内部含多步流转或分支的复合节点，可声明 `drilldown: @<diagram_id>`（或 `@<diagram_id>#<elem>`），指向另一张独立 `graph`/`sequence`/`er`/`timeline`/`table`/`doc`/`board`/`ui`。画布卡片自动呈现双层背板与底部通栏子图入口（单击底栏原位下钻，双击节点仍打开详情与评论），并自带顶栏面包屑返回与默认收起的大纲层级归属；由于子图为独立图谱，父图 `metrics` 与 `chart` 工量统计不会重复叠加子图节点。编译器自动校验目标存在性、拦截自引用（`error`）并告警跨图循环下钻（`warning`）。
 - 任意 `table` 行尾声明 `@ref(@<graph_id>#<node_id>)` 时，画布会自动为对应节点聚合动态计数胶囊（随决策状态实时变化）；点击胶囊即可在分屏表格中一键联动筛选出该节点关联的全部行。"#,
     },
     DslTopic {
@@ -569,6 +570,129 @@ board defect_board "缺陷与问题看板" {
 - **指标联动**：在 `view.metrics` 中可用 `count(defect_board.items where open == true)`、`count(defect_board.items where column == open)` 或 `count(defect_board.items where priority == P0)` 实时统计。"#,
     },
     DslTopic {
+        id: "ui",
+        aliases: &["wireframe", "screen", "prototype", "ux"],
+        title: "ui 交互式界面线框图与多屏 UX 原型",
+        summary: "声明多屏/单屏交互原型（desktop/tablet/mobile/modal/drawer）、34 类组件原语、choice 方案对比与 go 跳转",
+        body: r#"# ui 交互式界面原型与线框图语法
+
+`ui` 视图用于在前后端编码前快速对齐页面信息架构、交互流转、弹窗/抽屉与决策分支下的 UX 差异；配合 MCP `arch_inline` 可在对话内零落盘渲染可点击原型供人工确认。
+
+## 1. 多屏原型与单屏简写
+```arch
+// 多屏模式：通过 `screen <id> "<标题>" [徽章]? { ... }` 声明多个页面与浮层
+ui order_console "订单履约工作台原型" {
+  screen workbench "订单工作台" [微调] {
+    device: desktop              // desktop(默认) | tablet | mobile | modal | drawer
+    note: "主工作台，详见 @checkout_flow#N_ORD 与 @er_model#orders"
+    link: [@checkout_flow#N_ORD]
+    code: ["core:web/src/pages/OrderWorkbench.tsx:1-120"]
+
+    header {
+      heading "订单与履约控制台"
+      row(gap: 8, align: center) {
+        search q_order { placeholder: "搜索订单号 / 买家" }
+        button create_btn "新建订单" [新开发] { variant: primary, go: #create_drawer }
+      }
+    }
+
+    main {
+      grid(3, gap: 12) {
+        stat kpi_orders "今日订单" "1,284" { sub: "+12.4% 环比" }
+        stat kpi_pending "待发货" "38" [微调]
+        choice payment_mode {
+          option unified {
+            stat kpi_pay "统一收单成功率" "99.92%" [复用]
+          }
+          option split {
+            stat kpi_split "待清分分账单" "16" [新开发] { note: "需人工关注挂起提现" }
+          }
+        }
+      }
+
+      card "订单列表" {
+        tabs(active: "all") {
+          tab "全部"
+          tab "待发货"
+          tab "异常挂起"
+        }
+        table order_tbl "订单明细表" {
+          columns: [订单号, 金额, 状态, 操作]
+          | ORD-9001 | ¥299.00 | 待发货 | 详情 |
+          | ORD-9002 | ¥1,480.00 | 异常挂起 | 处理 |
+        }
+        button exc_btn "处理异常单" { variant: danger, go: #exception_modal }
+      }
+    }
+  }
+
+  screen create_drawer "新建订单抽屉" [新开发] {
+    device: drawer               // 从右侧滑出的抽屉浮层，可通过 `go: #create_drawer` 唤起
+    input customer "客户名称" { required, placeholder: "请输入买家姓名" }
+    select pay_channel "支付方式" ["统一收单", "分账支付"]
+    switch notify_sms "短信通知" { checked }
+    row(gap: 8, align: end) {
+      button cancel_btn "取消" { variant: ghost, go: #workbench }
+      button save_btn "确认下单" { variant: primary, go: #workbench }
+    }
+  }
+
+  screen exception_modal "异常订单确认弹窗" {
+    device: modal                // 居中模态确认框，可通过 `go: #exception_modal` 唤起
+    alert "冻结提醒" { variant: warn, sub: "确认后将暂停商户结算打款，直至差异核平。" }
+    row(gap: 8, align: end) {
+      button close_btn "返回" { variant: ghost, go: #workbench }
+      button confirm_btn "确认挂起" { variant: danger, go: #workbench }
+    }
+  }
+}
+
+// 单屏简写：省略 `screen`，直接在 `ui { ... }` 内写 `device:` 与组件，编译器自动包进 `default` 屏幕
+ui quick_login "登录页草案" {
+  device: mobile
+  heading "欢迎登录"
+  input phone "手机号" { required, placeholder: "138****0000" }
+  button submit "下一步" { variant: primary }
+}
+```
+
+## 2. 全部 34 类内置 UI 原语
+- **布局与容器（11）**：`header`、`sidebar`、`main`、`footer`、`row`、`col`、`grid`、`card`、`section`、`tabs`、`tab`
+- **信息展示（12）**：`heading`、`text`、`badge`、`stat`、`alert`、`list`、`table`、`avatar`、`image`、`divider`、`empty`、`skeleton`
+- **导航控件（3）**：`nav`、`breadcrumb`、`pagination`
+- **表单与动作（8）**：`button`、`input`、`textarea`、`select`、`switch`、`checkbox`、`radio`、`search`
+
+## 3. 节点简写、属性与特殊语法
+- **显式 ID 与自动 ID**：支持前置标识符（`button save_btn "保存"`）、`#id`（`button #save_btn "保存"`）或尾置 `#id`（`button "保存" #save_btn`）；省略时编译器按序分配确定性 ID `n_<kind>_<seq>`。
+- **括号快捷参数**：紧跟组件名可写 `(...)`，如 `grid(3, gap: 12)`、`row(cols: "2fr 1fr", gap: 12, align: center)`、`card(span: 2)`、`button(variant: primary, size: sm, disabled, go: #detail)`。
+- **行内项与徽章消歧**：
+  - `nav ["概览", "订单", "结算"]`、`breadcrumb ["首页", "订单详情"]`、`list ["条目 A", "条目 B"]`、`select "状态" ["全部", "待发货"]`、`radio "周期" ["T+1", "T+7"]` 中字符串列表自动解析为 `items`；
+  - 可在同一行同时声明项列表与徽章：`nav ["概览", "订单"] [复用]`；
+  - 块内写 `badge "Beta"` 表示子组件，写 `badge: [新开发]`（带冒号）表示当前节点徽章属性。
+- **表单布尔标志**：支持简写裸标志 `required`、`checked`、`disabled` 或键值写法 `required: true`。
+- **内嵌 `table`**：在 `table` 块内写 `columns: [列1, 列2]` 与 Markdown 管道行 `| 值1 | 值2 |`（自动跳过 `| --- | --- |` 分隔行）。
+- **决策分支对比（`choice` / `when`）**：在 `ui` 顶层、`screen` 内或任意容器节点内均可使用 `choice <decision> { option <val> { ... } }` 与 `when (...) { ... } [else { ... }]`，Studio 与 `arch_inline` 支持一键切换方案即时对比 UX。
+- **交互跳转（`go`）**：
+  - `go: #screen_id`：切换到当前 `ui` 内的目标屏幕；若目标屏幕 `device` 为 `modal` 或 `drawer`，则以浮层形态叠在当前屏幕上方预览；
+  - `go: @other_ui#screen_id` 或 `go: @checkout_flow#N_ORD`：跨图谱跳转至其他原型或架构图。
+- **批注、互链、代码锚点与媒体**：
+  - `note: "..."`（UX 交互规格说明，支持内联 `@diagram#id` 与 `@code(...)`）；
+  - `link: [@checkout_flow#N_ORD, @er_model#orders]`；
+  - `code: ["core:web/src/OrderForm.tsx:12-88"]`；
+  - `image hero @img(media, "service-icons.svg")` 或块内 `img: @img(media, "service-icons.svg", crop: [0, 0, 32, 32], scale: 2)`。
+
+## 4. 静态校验规则（`arch check`）
+- 校验 `choice` 引用的决策及枚举/布尔选项合法性（未知决策/选项报 `error`，重复或漏枚举项报 `warning`）；
+- 校验全部 `when` 条件表达式；
+- 校验 `screen.device`（合法值：`desktop | tablet | mobile | modal | drawer`，否则报 `warning`）；
+- 同一个 `ui` 内重复的 `screen` ID 或重复显式节点 ID 报 `warning`；
+- 校验 `go` 的本地 `#screen_id` 与跨图 `@diagram#element`、`link`、`@img(...)` 挂载与越权路径、内嵌 `table` 列数、`code` / `@code(...)` 锚点以及 `view` 中 `panel ui(id)` / `tabs: [ui(id)]` 引用合法性。
+
+## 5. 与 `view` 指标联动及导出
+- 在 `view.metrics` 中支持 `count(<ui_id>.active_nodes where badge == 新开发)`、`where kind == button`、`where device == modal` 及 `count(<ui_id>.active_screens)`；
+- 离线导出（`arch export --format md|zip|bundle`）会自动将每个 `ui` 渲染为结构化 GFM 规格书（设备徽章、递归组件树、内嵌 GFM 表格、页面流转导航表与评审评论）。"#,
+    },
+    DslTopic {
         id: "view",
         aliases: &["views", "panel", "metrics", "dashboard"],
         title: "view 预设分屏工作台与实时指标卡",
@@ -581,7 +705,7 @@ view meeting_main "评审会主控屏" {
   mode: ghost                  // ghost（对比态，显示所有分支）| clean（终态，仅显选中分支）
 
   metrics {
-    // 支持目标：<graph>.active_nodes | decisions | <table_id>.active_rows | <board_id>.items
+    // 支持目标：<graph>.active_nodes | <ui>.active_nodes | <ui>.active_screens | decisions | <table_id>.active_rows | <board_id>.items
     "激活新开发项" = count(checkout_flow.active_nodes where badge == 新开发)
     "微调复用项"   = count(checkout_flow.active_nodes where badge == 微调)
     "待确认议题"   = count(decisions where status == pending)
@@ -591,7 +715,7 @@ view meeting_main "评审会主控屏" {
   layout: grid(cols: "3fr 2fr", rows: "1fr", gap: 12) {
     panel graph(checkout_flow) {
       at: [1, 1]
-      tabs: [graph(batch_dag), timeline(daily_schedule), er(er_model)]
+      tabs: [graph(batch_dag), timeline(daily_schedule), er(er_model), ui(order_console)]
     }
     panel table(scope_choices) {
       at: [1, 2]
@@ -601,7 +725,7 @@ view meeting_main "评审会主控屏" {
 }
 ```
 
-- `panel` 与 `tabs` 支持的视图类型：`graph(...)`、`sequence(...)`、`er(...)`、`timeline(...)`、`table(...)`、`doc(...)`、`board(...)`。"#,
+- `panel` 与 `tabs` 支持的 8 类视图类型：`graph(...)`、`sequence(...)`、`er(...)`、`timeline(...)`、`table(...)`、`doc(...)`、`board(...)`、`ui(...)`。"#,
     },
     DslTopic {
         id: "workflow",
@@ -612,7 +736,7 @@ view meeting_main "评审会主控屏" {
 
 1. **查语法 / 新建工程**
    - `arch dsl --list`：列出全部 DSL 语法主题。
-   - `arch dsl <topic>`：按需查看对应语法（如 `arch dsl choice`、`arch dsl graph`、`arch dsl layout`）。
+   - `arch dsl <topic>`：按需查看对应语法（如 `arch dsl choice`、`arch dsl graph`、`arch dsl layout`、`arch dsl ui`）。
    - `arch init <dir> --title "方案名"`：生成包含 `choice`、表格与分屏视图的最小可运行工程。
 
 2. **编译与静态校验门禁（每次改完 `.arch` 必跑）**
@@ -645,9 +769,10 @@ view meeting_main "评审会主控屏" {
    - `arch export <dir> --preset "推荐演进方案" --format md -o ./architecture.md`（单文件汇总标准 Markdown）。
    - `arch export <dir> --format json`（导出完整编译 IR + 当前状态 + 评论）。
 
-6. **桌面演播室与浏览器预览**
+6. **桌面演播室、浏览器预览与 MCP App 集成**
    - `arch gui <dir>`（或直接 `arch <dir>`）：原生零端口 WebView 桌面窗口。
-   - `arch serve --host 127.0.0.1 --port 4180 --workspace <dir>`：启动 HTTP/SSE 服务供浏览器或反向代理访问。"#,
+   - `arch serve --host 127.0.0.1 --port 4180 --workspace <dir>`：启动 HTTP/SSE 服务与无状态 JSON-RPC 2.0 `POST /mcp` 端点（暴露 `arch_dsl` 语法手册查询、`arch_check` 静默静态校验、`arch_preview` 侧栏完整工作台与 `arch_inline` 对话内联单文件画布，UI 分别对应 `ui://arch/preview.html` 与 `ui://arch/inline.html`）。
+   - `arch mcp [--workspace <dir>]`：以 Stdio JSON-RPC 2.0 模式直接运行 MCP Server（推荐顺序：`arch_dsl` 查语法 → `arch_check` 预校验零报错 → `arch_inline` / `arch_preview` 渲染）。"#,
     },
 ];
 
@@ -716,6 +841,7 @@ mod tests {
             "table",
             "doc",
             "board",
+            "ui",
             "view",
             "workflow",
         ];
@@ -732,6 +858,7 @@ mod tests {
         assert!(full.contains("arch comments"));
         assert!(full.contains("arch issues"));
         assert!(full.contains("arch skill install"));
+        assert!(full.contains("device: drawer"));
     }
 
     #[test]
@@ -739,6 +866,9 @@ mod tests {
         assert_eq!(find_topic("branch").unwrap().id, "choice");
         assert_eq!(find_topic("gantt").unwrap().id, "timeline");
         assert_eq!(find_topic("kanban").unwrap().id, "board");
+        assert_eq!(find_topic("wireframe").unwrap().id, "ui");
+        assert_eq!(find_topic("prototype").unwrap().id, "ui");
+        assert_eq!(find_topic("ux").unwrap().id, "ui");
         assert_eq!(find_topic("agent").unwrap().id, "workflow");
     }
 }

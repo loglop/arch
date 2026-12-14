@@ -1,8 +1,9 @@
 use super::{svg, DiagramRoute, ExportNavGroup, ExportOptions, DIR_ASSETS};
 use crate::effective_board_issues;
 use arch_ir::{
-    BoardIr, CommentEntry, CommentTarget, CommentsStore, DecisionValue, DocBlockIr, DocIr, ErIr,
-    GraphIr, IssuesStore, RefTarget, SequenceIr, TableIr, TimelineIr, WorkspaceIr,
+    BoardIr, CommentEntry, CommentTarget, CommentsStore, ConditionExpr, DecisionValue, DocBlockIr,
+    DocIr, ErIr, GraphIr, IssuesStore, RefTarget, SequenceIr, TableIr, TimelineIr, UiIr, UiNodeIr,
+    UiTableDataIr, WorkspaceIr,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -1242,6 +1243,343 @@ pub(crate) fn render_board_md(ctx: &MarkdownContext<'_>, board: &BoardIr, from_f
         }
         md.push('\n');
     }
+    md
+}
+
+fn format_condition_expr(expr: &ConditionExpr) -> String {
+    match expr {
+        ConditionExpr::Var { name } => name.clone(),
+        ConditionExpr::Eq { name, value } => {
+            format!("{name} == {}", value.as_str().unwrap_or("?"))
+        }
+        ConditionExpr::Neq { name, value } => {
+            format!("{name} != {}", value.as_str().unwrap_or("?"))
+        }
+        ConditionExpr::In { name, values } => format!("{name} in [{}]", values.join(", ")),
+        ConditionExpr::NotIn { name, values } => format!("{name} not_in [{}]", values.join(", ")),
+        ConditionExpr::Contains { name, value } => format!("{name} contains {value}"),
+        ConditionExpr::Not { expr } => format!("!({})", format_condition_expr(expr)),
+        ConditionExpr::And { left, right } => {
+            format!(
+                "{} && {}",
+                format_condition_expr(left),
+                format_condition_expr(right)
+            )
+        }
+        ConditionExpr::Or { left, right } => {
+            format!(
+                "({} || {})",
+                format_condition_expr(left),
+                format_condition_expr(right)
+            )
+        }
+    }
+}
+
+fn ui_device_badge(device: &str) -> String {
+    let zh = match device {
+        "desktop" => "桌面端",
+        "tablet" => "平板",
+        "mobile" => "移动端",
+        "modal" => "弹窗",
+        "drawer" => "抽屉",
+        _ => "",
+    };
+    if zh.is_empty() {
+        format!("`{}`", escape_cell(device))
+    } else {
+        format!("`{device}` ({zh})")
+    }
+}
+
+fn format_ui_go_link(
+    ctx: &MarkdownContext<'_>,
+    ui: &UiIr,
+    target: &RefTarget,
+    from_file: &str,
+) -> String {
+    if target.diagram == ui.id
+        && let Some(el) = &target.element
+    {
+        if let Some(screen) = ui.find_screen(el) {
+            return format!(
+                "[{} (`#{}`)](#{})",
+                escape_cell(&screen.title),
+                escape_cell(el),
+                el.to_lowercase()
+            );
+        }
+        return format!("[`#{}`](#{})", escape_cell(el), el.to_lowercase());
+    }
+    format_ref_link(ctx, target, from_file)
+}
+
+fn render_ui_inline_table(
+    ctx: &MarkdownContext<'_>,
+    table: &UiTableDataIr,
+    from_file: &str,
+    md: &mut String,
+) {
+    let col_count = table
+        .columns
+        .len()
+        .max(table.rows.iter().map(Vec::len).max().unwrap_or(0));
+    if col_count == 0 {
+        return;
+    }
+    let headers: Vec<String> = if table.columns.is_empty() {
+        (1..=col_count).map(|i| format!("Col {i}")).collect()
+    } else {
+        table.columns.iter().map(|c| escape_cell(c)).collect()
+    };
+    md.push('\n');
+    md.push_str(&format!("| {} |\n", headers.join(" | ")));
+    md.push_str(&format!(
+        "| {} |\n",
+        headers.iter().map(|_| ":---").collect::<Vec<_>>().join(" | ")
+    ));
+    for row in &table.rows {
+        let mut cells: Vec<String> = row
+            .iter()
+            .map(|c| escape_cell(&rewrite_inline_refs(ctx, c, from_file)))
+            .collect();
+        while cells.len() < headers.len() {
+            cells.push("-".into());
+        }
+        md.push_str(&format!("| {} |\n", cells.join(" | ")));
+    }
+    md.push('\n');
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_ui_nodes_md(
+    ctx: &MarkdownContext<'_>,
+    ui: &UiIr,
+    screen_label: &str,
+    nodes: &[UiNodeIr],
+    depth: usize,
+    from_file: &str,
+    nav_flows: &mut Vec<(String, String, String)>,
+    md: &mut String,
+) {
+    let indent = "  ".repeat(depth);
+    for node in nodes {
+        if !node.when.as_ref().is_none_or(|w| w.evaluate(ctx.decisions)) {
+            continue;
+        }
+        let mut line = format!("{indent}- **`{}`**", escape_cell(&node.kind));
+        if node.explicit_id {
+            line.push_str(&format!(" (`{}`)", escape_cell(&node.id)));
+        }
+        if let Some(label) = &node.label
+            && !label.trim().is_empty()
+        {
+            line.push_str(&format!(" {}", label.trim()));
+        }
+        if let Some(val) = &node.value
+            && !val.trim().is_empty()
+        {
+            line.push_str(&format!(" = `{}`", val.trim()));
+        }
+        if let Some(sub) = &node.sub
+            && !sub.trim().is_empty()
+        {
+            line.push_str(&format!(" — {}", sub.trim()));
+        }
+
+        let mut attrs: Vec<String> = Vec::new();
+        if let Some(v) = &node.variant {
+            attrs.push(format!("variant={v}"));
+        }
+        if let Some(sz) = &node.size {
+            attrs.push(format!("size={sz}"));
+        }
+        if let Some(cols) = &node.cols {
+            attrs.push(format!("cols={cols}"));
+        }
+        if let Some(span) = node.span_cols {
+            attrs.push(format!("span={span}"));
+        }
+        if let Some(align) = &node.align {
+            attrs.push(format!("align={align}"));
+        }
+        if let Some(active) = &node.active {
+            attrs.push(format!("active={active}"));
+        }
+        if let Some(ph) = &node.placeholder {
+            attrs.push(format!("placeholder=\"{ph}\""));
+        }
+        if node.required {
+            attrs.push("required".into());
+        }
+        if node.checked {
+            attrs.push("checked".into());
+        }
+        if node.disabled {
+            attrs.push("disabled".into());
+        }
+        if !attrs.is_empty() {
+            line.push_str(&format!(" _({})_", attrs.join(", ")));
+        }
+
+        if !node.badges.is_empty() {
+            line.push_str(&format!(" {}", format_badges(&node.badges)));
+        }
+        if let Some(w) = &node.when {
+            line.push_str(&format!(" · `when: {}`", format_condition_expr(w)));
+        }
+        if !node.items.is_empty() {
+            let items_str = node
+                .items
+                .iter()
+                .map(|it| format!("`{}`", escape_cell(it)))
+                .collect::<Vec<_>>()
+                .join(", ");
+            line.push_str(&format!(" · 项: [{items_str}]"));
+        }
+        if let Some(go) = &node.go {
+            let go_md = format_ui_go_link(ctx, ui, go, from_file);
+            line.push_str(&format!(" · 跳转: {go_md}"));
+            let action_label = node
+                .label
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .map(|l| format!("`{}` {}", escape_cell(&node.kind), escape_cell(l)))
+                .unwrap_or_else(|| format!("`{}` (`{}`)", escape_cell(&node.kind), escape_cell(&node.id)));
+            nav_flows.push((screen_label.to_string(), action_label, go_md));
+        }
+        if !node.links.is_empty() {
+            line.push_str(&format!(" · 关联: {}", format_refs_list(ctx, &node.links, from_file)));
+        }
+        if !node.code.is_empty() || !node.code_refs.is_empty() {
+            line.push_str(&format!(
+                " · 代码: {}",
+                format_code_anchors_md(&node.code_refs, &node.code)
+            ));
+        }
+        if let Some(media) = &node.media {
+            line.push_str(&format!(
+                " · 媒体: `@img({}, \"{}\")`",
+                escape_cell(&media.mount),
+                escape_cell(&media.path)
+            ));
+        }
+        if let Some(note) = &node.note
+            && !note.trim().is_empty()
+        {
+            line.push_str(&format!(
+                " · 说明: {}",
+                rewrite_inline_refs(ctx, note.trim(), from_file)
+            ));
+        }
+
+        md.push_str(&line);
+        md.push('\n');
+
+        if let Some(tbl) = &node.table {
+            render_ui_inline_table(ctx, tbl, from_file, md);
+        }
+
+        if !node.children.is_empty() {
+            render_ui_nodes_md(
+                ctx,
+                ui,
+                screen_label,
+                &node.children,
+                depth + 1,
+                from_file,
+                nav_flows,
+                md,
+            );
+        }
+    }
+}
+
+pub(crate) fn render_ui_md(ctx: &MarkdownContext<'_>, ui: &UiIr, from_file: &str) -> String {
+    let mut md = String::new();
+    md.push_str(&format!("# {}\n\n", ui.title));
+
+    let active_screens: Vec<_> = ui
+        .screens
+        .iter()
+        .filter(|s| s.when.as_ref().is_none_or(|w| w.evaluate(ctx.decisions)))
+        .collect();
+
+    if active_screens.is_empty() {
+        md.push_str("_当前决策状态下无激活屏幕。_\n\n");
+    } else {
+        let mut nav_flows: Vec<(String, String, String)> = Vec::new();
+        for screen in &active_screens {
+            md.push_str(&format!("## {} (`{}`)\n\n", screen.title, screen.id));
+
+            let mut meta_parts: Vec<String> = Vec::new();
+            meta_parts.push(format!("**设备**：{}", ui_device_badge(&screen.device)));
+            if !screen.badges.is_empty() {
+                meta_parts.push(format!("**标签**：{}", format_badges(&screen.badges)));
+            }
+            if let Some(w) = &screen.when {
+                meta_parts.push(format!("**条件**：`{}`", format_condition_expr(w)));
+            }
+            if !screen.links.is_empty() {
+                meta_parts.push(format!(
+                    "**关联**：{}",
+                    format_refs_list(ctx, &screen.links, from_file)
+                ));
+            }
+            if !screen.code.is_empty() || !screen.code_refs.is_empty() {
+                meta_parts.push(format!(
+                    "**代码**：{}",
+                    format_code_anchors_md(&screen.code_refs, &screen.code)
+                ));
+            }
+            if let Some(note) = &screen.note
+                && !note.trim().is_empty()
+            {
+                meta_parts.push(format!(
+                    "**说明**：{}",
+                    rewrite_inline_refs(ctx, note.trim(), from_file)
+                ));
+            }
+            md.push_str(&format!("> {}\n\n", meta_parts.join(" · ")));
+
+            let screen_label = format!(
+                "[{} (`{}`)](#{})",
+                escape_cell(&screen.title),
+                escape_cell(&screen.id),
+                screen.id.to_lowercase()
+            );
+            if screen.children.is_empty() {
+                md.push_str("_无子组件_\n\n");
+            } else {
+                render_ui_nodes_md(
+                    ctx,
+                    ui,
+                    &screen_label,
+                    &screen.children,
+                    0,
+                    from_file,
+                    &mut nav_flows,
+                    &mut md,
+                );
+                if !md.ends_with("\n\n") {
+                    md.push('\n');
+                }
+            }
+        }
+
+        if !nav_flows.is_empty() {
+            md.push_str("## 页面流转导航\n\n");
+            md.push_str("| 来源屏幕 | 触发操作 | 目标跳转 |\n");
+            md.push_str("| :--- | :--- | :--- |\n");
+            for (from, action, target) in nav_flows {
+                md.push_str(&format!("| {from} | {action} | {target} |\n"));
+            }
+            md.push('\n');
+        }
+    }
+
+    let cmts = diagram_comments(ctx, &ui.id);
+    append_comments_section(&mut md, ctx, &cmts, "相关评审评论", from_file, false);
     md
 }
 

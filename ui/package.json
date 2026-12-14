@@ -1,16 +1,21 @@
 {
   "name": "arch-ui",
   "private": true,
-  "version": "0.2.2",
+  "version": "0.3.0",
   "type": "module",
   "scripts": {
     "dev": "vite --port 5180",
     "typecheck": "tsc --noEmit",
+    "test": "node --test tests/*.test.ts",
     "build": "vite build",
-    "build:standalone": "VITE_ARCH_MODE=standalone vite build --outDir ../dist/web-standalone --emptyOutDir"
+    "build:standalone": "VITE_ARCH_MODE=standalone vite build --outDir ../dist/web-standalone --emptyOutDir",
+    "build:mcp:preview": "VITE_ARCH_MODE=mcp vite build --outDir ../dist/mcp-ui --emptyOutDir",
+    "build:mcp:inline": "VITE_ARCH_MODE=mcp-inline vite build --outDir ../dist/mcp-ui",
+    "build:mcp": "npm run build:mcp:preview && npm run build:mcp:inline"
   },
   "dependencies": {
     "@base-ui/react": "^1.0.0-beta.4",
+    "@modelcontextprotocol/ext-apps": "^2.0.4",
     "@phosphor-icons/react": "^2.1.7",
     "@xyflow/react": "^12.6.0",
     "echarts": "^6.1.0",
@@ -25,6 +30,7 @@
     "@vitejs/plugin-react": "^4.4.1",
     "tailwindcss": "^4.1.4",
     "typescript": "^5.8.3",
-    "vite": "^6.3.3"
+    "vite": "^6.3.3",
+    "vite-plugin-singlefile": "^2.2.0"
   }
 }

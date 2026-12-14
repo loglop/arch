@@ -53,6 +53,8 @@ export function resolveDiagramMeta(ir: WorkspaceIr, diagramId: string): DiagramM
   if (d) return { kind: 'doc', id: d.id, title: d.title };
   const bd = (ir.boards ?? []).find((x) => x.id === diagramId);
   if (bd) return { kind: 'board', id: bd.id, title: bd.title };
+  const ui = (ir.uis ?? []).find((x) => x.id === diagramId);
+  if (ui) return { kind: 'ui', id: ui.id, title: ui.title };
   return null;
 }
 
@@ -75,6 +77,8 @@ export function resolveDrilldownLabel(
   if (d) return { kind: 'doc', title: d.title };
   const bd = (ir.boards ?? []).find((x) => x.id === ref.diagram);
   if (bd) return { kind: 'board', title: bd.title };
+  const ui = (ir.uis ?? []).find((x) => x.id === ref.diagram);
+  if (ui) return { kind: 'ui', title: ui.title, count: ui.screens.length };
   return null;
 }
 

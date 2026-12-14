@@ -51,6 +51,10 @@ impl<'a> Parser<'a> {
                 if let Some(b) = self.parse_board_block() {
                     ir.boards.push(b);
                 }
+            } else if self.eat_ident("ui") {
+                if let Some(u) = self.parse_ui_block() {
+                    ir.uis.push(u);
+                }
             } else if self.eat_ident("view") {
                 if let Some(v) = self.parse_view_block() {
                     ir.views.push(v);
@@ -806,7 +810,7 @@ impl<'a> Parser<'a> {
         Some(node)
     }
 
-    fn parse_media_ref_value(&mut self) -> Option<MediaRefIr> {
+    pub(crate) fn parse_media_ref_value(&mut self) -> Option<MediaRefIr> {
         if matches!(self.peek().kind, TokenKind::String(_)) {
             let s = self.expect_string()?;
             let parsed = parse_single_media_ref(&s);

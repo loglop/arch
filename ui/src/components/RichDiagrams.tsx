@@ -49,6 +49,7 @@ import { InlineRefText } from './InlineRefText';
 import { CodeAnchorInlineChip } from './CodeAnchorChip';
 import { normalizeCodeAnchors } from '../lib/codeAnchors';
 import { RefLinkChip } from './RefLinkChip';
+import { ZoomableCanvasStage } from './ZoomableCanvasStage';
 
 function parseMinutes(hhmm: string): number {
   const [h, m] = hhmm.split(':').map(Number);
@@ -62,6 +63,7 @@ export function TimelineView({
   renderMode,
   comments,
   selectedTarget,
+  inline = false,
   onJumpRef,
   onSelectTarget,
   onInspectTarget,
@@ -74,9 +76,10 @@ export function TimelineView({
   renderMode: string;
   comments: CommentEntry[];
   selectedTarget: CommentTarget | null;
+  inline?: boolean;
   onJumpRef: (ref: RefTarget) => void;
   onSelectTarget: (t: CommentTarget | null) => void;
-  onInspectTarget: (t: CommentTarget) => void;
+  onInspectTarget?: (t: CommentTarget) => void;
   onChangeDecision: (id: string, value: DecisionValue) => void;
   onToggleRenderMode: (mode: 'ghost' | 'clean') => void;
 }) {
@@ -131,6 +134,9 @@ export function TimelineView({
     l.bars.some((b) => Boolean(b.tentative) || Boolean(b.risk))
   );
 
+  const laneColRem = inline ? 8.5 : 11;
+  const laneColCls = inline ? 'w-[8.5rem]' : 'w-44';
+
   return (
     <div className="flex h-full flex-col bg-white">
       <ContextualBranchBar
@@ -140,41 +146,55 @@ export function TimelineView({
         comments={comments}
         onChangeDecision={onChangeDecision}
         onToggleRenderMode={onToggleRenderMode}
-        onInspectDecision={(id) => onInspectTarget({ kind: 'decision', id })}
+        onInspectDecision={onInspectTarget ? (id) => onInspectTarget({ kind: 'decision', id }) : undefined}
       />
-      <div ref={timelineScrollRef} className="flex-1 overflow-auto p-5">
-      <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h3 className="text-sm font-semibold text-slate-900">{timeline.title}</h3>
-          <p className="text-xs text-slate-500">
-            {t('timeline.subtitle', { start: timeline.axisStart, end: timeline.axisEnd })}
-          </p>
-        </div>
-        {hasTentativeOrRisk && (
-          <div className="inline-flex items-center gap-2 rounded-lg border border-purple-200/90 bg-purple-50/75 px-2.5 py-1 text-[11px] font-medium text-purple-900">
-            <span
-              className="inline-block h-3 w-5 rounded border border-dashed border-purple-400"
-              style={{
-                backgroundColor: 'var(--arch-badge-purple-bg)',
-                backgroundImage:
-                  'repeating-linear-gradient(-45deg, transparent, transparent 3px, rgba(139, 92, 246, 0.18) 3px, rgba(139, 92, 246, 0.18) 6px)',
-              }}
-              aria-hidden="true"
-            />
-            <span className="inline-flex items-center gap-1">
-              <WarningCircle size={14} weight="fill" className="text-amber-500" aria-hidden="true" />
-              {t('timeline.tentativeLegend')}
-            </span>
-          </div>
-        )}
-      </div>
+      <ZoomableCanvasStage
+        scrollRef={timelineScrollRef}
+        inline={inline}
+        contentWidth={(avail) => Math.max(inline ? 580 : 760, avail)}
+      >
+        {() => (
+          <>
+            {(!inline || hasTentativeOrRisk) && (
+              <div className={inline ? 'mb-2.5 flex flex-wrap items-center justify-between gap-2' : 'mb-4 flex flex-wrap items-center justify-between gap-2'}>
+                {!inline ? (
+                  <div>
+                    <h3 className="text-[14px] font-semibold text-slate-900">{timeline.title}</h3>
+                    <p className="text-[12px] text-slate-500">
+                      {t('timeline.subtitle', { start: timeline.axisStart, end: timeline.axisEnd })}
+                    </p>
+                  </div>
+                ) : (
+                  <span className="text-[12px] text-slate-500 tabular-nums">
+                    {t('timeline.subtitle', { start: timeline.axisStart, end: timeline.axisEnd })}
+                  </span>
+                )}
+                {hasTentativeOrRisk && (
+                  <div className="inline-flex items-center gap-2 rounded-lg border border-purple-200/90 bg-purple-50/75 px-2.5 py-1 text-[11px] font-medium text-purple-900">
+                    <span
+                      className="inline-block h-3 w-5 rounded border border-dashed border-purple-400"
+                      style={{
+                        backgroundColor: 'var(--arch-badge-purple-bg)',
+                        backgroundImage:
+                          'repeating-linear-gradient(-45deg, transparent, transparent 3px, rgba(139, 92, 246, 0.22) 3px, rgba(139, 92, 246, 0.22) 6px)',
+                      }}
+                      aria-hidden="true"
+                    />
+                    <span className="inline-flex items-center gap-1">
+                      <WarningCircle size={14} weight="fill" className="text-amber-500" aria-hidden="true" />
+                      {t('timeline.tentativeLegend')}
+                    </span>
+                  </div>
+                )}
+              </div>
+            )}
 
-      <div className="min-w-[780px] rounded-xl border border-slate-200 bg-slate-50/60">
-        {/* Time Axis Header */}
-        <div className="relative flex border-b border-slate-200 bg-white rounded-t-xl">
-          <div className="w-44 shrink-0 border-r border-slate-200 px-3 py-2 text-xs font-semibold text-slate-600">
-            {t('timeline.laneHeader')}
-          </div>
+            <div className="w-full rounded-xl border border-slate-200 bg-slate-50/60">
+              {/* Time Axis Header */}
+              <div className="relative flex border-b border-slate-200 bg-white rounded-t-xl">
+                <div className={`${laneColCls} shrink-0 border-r border-slate-200 px-3 py-2 text-[12px] font-semibold text-slate-600`}>
+                  {t('timeline.laneHeader')}
+                </div>
           <div className="relative flex-1 h-9">
             {isStages
               ? stages.map((stLabel, idx) => {
@@ -237,7 +257,7 @@ export function TimelineView({
               <>
                 {/* Dedicated milestone header strip so pills never overlap lanes or each other */}
                 <div className="flex bg-slate-50/90" style={{ height: stripH }}>
-                  <div className="flex w-44 shrink-0 items-center border-r border-slate-200 px-3 text-[11px] font-medium text-slate-500">
+                  <div className={`flex ${laneColCls} shrink-0 items-center border-r border-slate-200 px-3 text-[11px] font-medium text-slate-500`}>
                     {t('timeline.milestoneHeader')}
                   </div>
                   <div className="relative flex-1" />
@@ -264,7 +284,7 @@ export function TimelineView({
                         active ? '' : 'opacity-35',
                       ].join(' ')}
                       style={{
-                        left: `calc(11rem + (100% - 11rem) * ${pct / 100})`,
+                        left: `calc(${laneColRem}rem + (100% - ${laneColRem}rem) * ${pct / 100})`,
                         borderColor: lineColor,
                       }}
                     >
@@ -276,7 +296,7 @@ export function TimelineView({
                           onSelectTarget({ kind: 'node', diagram: timeline.id, id: ms.id })
                         }
                         onDoubleClick={() =>
-                          onInspectTarget({ kind: 'node', diagram: timeline.id, id: ms.id })
+                          onInspectTarget?.({ kind: 'node', diagram: timeline.id, id: ms.id })
                         }
                         onKeyDown={(ev) => {
                           if (ev.key === 'Enter' || ev.key === ' ') {
@@ -285,7 +305,7 @@ export function TimelineView({
                           }
                         }}
                         className={[
-                          'pointer-events-auto absolute left-1.5 inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10.5px] font-semibold shadow-2xs whitespace-nowrap transition-all duration-150 hover:brightness-95 cursor-pointer',
+                          'pointer-events-auto absolute left-1.5 inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-semibold shadow-2xs whitespace-nowrap transition-opacity duration-150 hover:brightness-95 cursor-pointer',
                           isMsSelected ? 'ring-2 ring-blue-600 ring-offset-1' : '',
                         ].join(' ')}
                         style={{
@@ -298,7 +318,7 @@ export function TimelineView({
                         <span>
                           {ms.at} {ms.title}
                         </span>
-                        {msCommentCount > 0 && (
+                        {msCommentCount > 0 && onInspectTarget && (
                           <button
                             type="button"
                             onClick={(ev) => {
@@ -325,8 +345,8 @@ export function TimelineView({
               (b) => evalCondition(b.when, decisions) || renderMode === 'ghost'
             );
             return (
-              <div key={lane.id} className="flex min-h-[64px]">
-                <div className="w-44 shrink-0 border-r border-slate-200 bg-white/80 px-3 py-3 text-xs font-semibold text-slate-700">
+              <div key={lane.id} className="flex min-h-[60px]">
+                <div className={`${laneColCls} shrink-0 border-r border-slate-200 bg-white/80 px-3 py-2.5 text-[12px] font-semibold text-slate-700`}>
                   {lane.title}
                 </div>
                 <div className="relative flex-1 py-2.5">
@@ -377,7 +397,7 @@ export function TimelineView({
                               onSelectTarget({ kind: 'node', diagram: timeline.id, id: bar.id })
                             }
                             onDoubleClick={() =>
-                              onInspectTarget({ kind: 'node', diagram: timeline.id, id: bar.id })
+                              onInspectTarget?.({ kind: 'node', diagram: timeline.id, id: bar.id })
                             }
                             onKeyDown={(ev) => {
                               if (ev.key === 'Enter' || ev.key === ' ') {
@@ -401,7 +421,7 @@ export function TimelineView({
                               ...(isTentative
                                 ? {
                                     backgroundImage:
-                                      'repeating-linear-gradient(-45deg, transparent, transparent 6px, rgba(15, 23, 42, 0.05) 6px, rgba(15, 23, 42, 0.05) 12px)',
+                                      'repeating-linear-gradient(-45deg, transparent, transparent 6px, var(--arch-hatch-stripe) 6px, var(--arch-hatch-stripe) 12px)',
                                   }
                                 : {}),
                               color: st.text,
@@ -439,9 +459,9 @@ export function TimelineView({
                                 ))}
                               </div>
                             )}
-                            {(commentCount > 0 || (hasRisk && bar.risk)) && (
+                            {(commentCount > 0 && onInspectTarget || (hasRisk && bar.risk)) && (
                               <div className="absolute -top-2 -right-2 z-20 flex items-center gap-1">
-                                {commentCount > 0 && (
+                                {commentCount > 0 && onInspectTarget && (
                                   <button
                                     type="button"
                                     aria-label={t('graph.openCommentsAria', { count: commentCount })}
@@ -468,7 +488,7 @@ export function TimelineView({
                                           aria-label={t('timeline.riskAria', { risk: bar.risk })}
                                           onClick={(ev) => {
                                             ev.stopPropagation();
-                                            onInspectTarget({
+                                            onInspectTarget?.({
                                               kind: 'node',
                                               diagram: timeline.id,
                                               id: bar.id,
@@ -508,7 +528,9 @@ export function TimelineView({
           })}
         </div>
       </div>
-      </div>
+          </>
+        )}
+      </ZoomableCanvasStage>
     </div>
   );
 }
@@ -668,6 +690,7 @@ export function SequenceView({
   renderMode,
   comments,
   selectedTarget,
+  inline = false,
   onJumpRef,
   onSelectTarget,
   onInspectTarget,
@@ -680,9 +703,10 @@ export function SequenceView({
   renderMode: string;
   comments: CommentEntry[];
   selectedTarget: CommentTarget | null;
+  inline?: boolean;
   onJumpRef: (ref: RefTarget) => void;
   onSelectTarget: (t: CommentTarget | null) => void;
-  onInspectTarget: (t: CommentTarget) => void;
+  onInspectTarget?: (t: CommentTarget) => void;
   onChangeDecision: (id: string, value: DecisionValue) => void;
   onToggleRenderMode: (mode: 'ghost' | 'clean') => void;
 }) {
@@ -702,9 +726,14 @@ export function SequenceView({
 
   const count = Math.max(1, sequence.participants.length);
   const indexMap = new Map(sequence.participants.map((p, i) => [p.id, i]));
-  const colW = 240;
-  const totalW = count * colW;
-  const centerX = (idx: number) => idx * colW + colW / 2;
+  const cardPadX = inline ? 0 : 48;
+  const minColW = inline ? 152 : 184;
+  const maxColW = 240;
+
+  const computeColW = (availW: number) => {
+    const usable = Math.max(280, availW - cardPadX);
+    return Math.max(minColW, Math.min(maxColW, Math.floor(usable / count)));
+  };
 
   const seqScrollRef = React.useRef<HTMLDivElement>(null);
   React.useEffect(() => {
@@ -715,10 +744,8 @@ export function SequenceView({
     }
   }, [selectedTarget, sequence.id]);
 
-  let msgSeq = 0;
-
   return (
-    <div className="flex h-full flex-col bg-[#F3F5F8]">
+    <div className={`flex h-full flex-col ${inline ? 'bg-[var(--arch-canvas)]' : 'bg-[#F3F5F8]'}`}>
       <ContextualBranchBar
         decisions={usedDecisions}
         values={decisions}
@@ -726,392 +753,491 @@ export function SequenceView({
         comments={comments}
         onChangeDecision={onChangeDecision}
         onToggleRenderMode={onToggleRenderMode}
-        onInspectDecision={(id) => onInspectTarget({ kind: 'decision', id })}
+        onInspectDecision={onInspectTarget ? (id) => onInspectTarget({ kind: 'decision', id }) : undefined}
       />
-      <div ref={seqScrollRef} className="flex-1 overflow-auto p-6">
-        <div
-          className="mx-auto rounded-2xl border border-slate-200/90 bg-white px-6 py-6 shadow-2xs"
-          style={{ width: totalW + 48 }}
-        >
-          <div className="mb-5 flex items-baseline justify-between gap-4 border-b border-slate-100 pb-3">
-            <h3 className="text-[14px] font-semibold text-slate-900">{sequence.title}</h3>
-            <span className="text-[12px] text-slate-400 tabular-nums">
-              {t('sequence.statsSummary', {
-                participants: sequence.participants.length,
-                steps: sequence.steps.length,
-              })}
-            </span>
-          </div>
+      <ZoomableCanvasStage
+        scrollRef={seqScrollRef}
+        inline={inline}
+        contentWidth={(availW) => computeColW(availW) * count + cardPadX}
+      >
+        {({ availableWidth }) => {
+          const colW = computeColW(availableWidth);
+          const totalW = count * colW;
+          const centerX = (idx: number) => idx * colW + colW / 2;
+          let msgSeq = 0;
 
-          <div className="relative" style={{ width: totalW }}>
-            {/* Continuous vertical dashed lifelines behind steps */}
-            <div className="pointer-events-none absolute inset-x-0 top-[68px] bottom-[44px] z-0">
-              {sequence.participants.map((p, idx) => (
-                <div
-                  key={`line-${p.id}`}
-                  className="absolute top-0 bottom-0 border-l-[1.5px] border-dashed border-slate-300"
-                  style={{ left: centerX(idx) }}
-                />
-              ))}
-            </div>
-
-            {/* Top Participant Headers */}
+          return (
             <div
-              className="relative z-10 grid"
-              style={{ gridTemplateColumns: `repeat(${count}, ${colW}px)` }}
+              className={
+                inline
+                  ? 'mx-auto py-1'
+                  : 'mx-auto rounded-2xl border border-slate-200/90 bg-white px-6 py-6 shadow-2xs'
+              }
+              style={{ width: totalW + cardPadX }}
             >
-              {sequence.participants.map((p) => {
-                const badge = p.badges[0];
-                const st = badge ? badgeStyle(badge, ir) : null;
-                const isSelected =
-                  selectedTarget?.kind === 'node' &&
-                  selectedTarget.diagram === sequence.id &&
-                  selectedTarget.id === p.id;
-                const pCommentCount = seqComments.get(p.id) ?? 0;
-                return (
-                  <div key={p.id} data-seq-id={p.id} className="px-3">
+              {!inline && (
+                <div className="mb-5 flex items-baseline justify-between gap-4 border-b border-slate-100 pb-3">
+                  <h3 className="text-[14px] font-semibold text-slate-900">{sequence.title}</h3>
+                  <span className="text-[12px] text-slate-400 tabular-nums">
+                    {t('sequence.statsSummary', {
+                      participants: sequence.participants.length,
+                      steps: sequence.steps.length,
+                    })}
+                  </span>
+                </div>
+              )}
+
+              <div className="relative" style={{ width: totalW }}>
+                {/* Continuous vertical dashed lifelines behind steps */}
+                <div className="pointer-events-none absolute inset-x-0 top-[62px] bottom-[40px] z-0">
+                  {sequence.participants.map((p, idx) => (
                     <div
-                      onClick={() => onSelectTarget({ kind: 'node', diagram: sequence.id, id: p.id })}
-                      onDoubleClick={() => onInspectTarget({ kind: 'node', diagram: sequence.id, id: p.id })}
-                      className={[
-                        'relative rounded-xl border bg-white px-3 py-2.5 text-center shadow-2xs transition-colors duration-150 cursor-pointer',
-                        isSelected
-                          ? 'ring-2 ring-blue-600 border-blue-500'
-                          : 'border-slate-200 hover:border-slate-300',
-                      ].join(' ')}
-                      style={{
-                        borderTopWidth: st ? 3 : 1,
-                        borderTopColor: st ? st.dot : undefined,
-                      }}
-                    >
-                      {pCommentCount > 0 && (
-                        <button
-                          type="button"
-                          onClick={(ev) => {
-                            ev.stopPropagation();
-                            onInspectTarget({ kind: 'node', diagram: sequence.id, id: p.id });
-                          }}
-                          aria-label={t('graph.openCommentsAria', { count: pCommentCount })}
-                          className="absolute -top-2 -right-2 z-20 inline-flex items-center gap-0.5 rounded-full bg-rose-600 px-1.5 py-0.5 text-[10.5px] font-semibold text-white shadow-sm tabular-nums transition-transform duration-150 hover:scale-105 cursor-pointer"
-                        >
-                          <ChatCircleDots size={11} weight="fill" aria-hidden="true" />
-                          {pCommentCount}
-                        </button>
-                      )}
-                      <div className="text-[13px] font-semibold text-slate-900 leading-snug">
-                        {p.title}
-                      </div>
-                      <div className="mt-0.5 flex items-center justify-center gap-1.5">
-                        <span className="font-mono text-[11px] text-slate-500">{p.id}</span>
-                        {badge && st && (
-                          <span
-                            className="inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-medium leading-none"
-                            style={{ backgroundColor: st.bg, color: st.text }}
-                          >
-                            {badge}
-                          </span>
-                        )}
-                      </div>
-                      {p.links.length > 0 && (
-                        <div className="mt-1.5 flex flex-wrap justify-center gap-1">
-                          {p.links.map((lnk, li) => (
-                            <RefLinkChip
-                              key={`${lnk.diagram}-${lnk.element ?? li}`}
-                              refTarget={lnk}
-                              ir={ir}
-                              onJumpRef={onJumpRef}
-                              variant="node-chip"
-                              siblingRefs={p.links}
-                            />
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
+                      key={`line-${p.id}`}
+                      className="absolute top-0 bottom-0 border-l-[1.5px] border-dashed border-slate-300"
+                      style={{ left: centerX(idx) }}
+                    />
+                  ))}
+                </div>
 
-            {/* Sequence Steps (Messages + Notes) */}
-            <div className="relative z-10 my-6 space-y-5">
-              {sequence.steps.map((step) => {
-                const active = evalCondition(step.when, decisions);
-                if (!active && renderMode === 'clean') return null;
-
-                if (step.kind === 'note') {
-                  const idxs = step.over
-                    .map((pid) => indexMap.get(pid))
-                    .filter((v): v is number => v !== undefined);
-                  const minIdx = idxs.length > 0 ? Math.min(...idxs) : 0;
-                  const maxIdx = idxs.length > 0 ? Math.max(...idxs) : count - 1;
-                  const noteW = Math.min(
-                    totalW - 24,
-                    Math.max(320, (maxIdx - minIdx + 1) * colW - 32)
-                  );
-                  const midX = (centerX(minIdx) + centerX(maxIdx)) / 2;
-                  const leftPx = Math.max(12, Math.min(totalW - noteW - 12, midX - noteW / 2));
-
-                  const noteCommentCount = seqComments.get(step.id) ?? 0;
-                  const isNoteSelected =
-                    selectedTarget?.kind === 'node' &&
-                    selectedTarget.diagram === sequence.id &&
-                    selectedTarget.id === step.id;
-
-                  return (
-                    <div
-                      key={step.id}
-                      data-seq-id={step.id}
-                      className={['relative py-1', active ? '' : 'opacity-35'].join(' ')}
-                    >
-                      <div
-                        onClick={() => onSelectTarget({ kind: 'node', diagram: sequence.id, id: step.id })}
-                        onDoubleClick={() =>
-                          onInspectTarget({ kind: 'node', diagram: sequence.id, id: step.id })
-                        }
-                        className={[
-                          'relative rounded-xl border bg-amber-50/95 px-3.5 py-2.5 text-[12px] leading-relaxed text-amber-950 shadow-2xs transition-colors duration-150 cursor-pointer',
-                          isNoteSelected
-                            ? 'border-blue-500 ring-2 ring-blue-600'
-                            : 'border-amber-300/90 hover:border-amber-400',
-                        ].join(' ')}
-                        style={{ marginLeft: leftPx, width: noteW }}
-                      >
-                        {noteCommentCount > 0 && (
-                          <button
-                            type="button"
-                            onClick={(ev) => {
-                              ev.stopPropagation();
-                              onInspectTarget({ kind: 'node', diagram: sequence.id, id: step.id });
-                            }}
-                            aria-label={t('graph.openCommentsAria', { count: noteCommentCount })}
-                            className="absolute -top-2 -right-2 z-20 inline-flex items-center gap-0.5 rounded-full bg-rose-600 px-1.5 py-0.5 text-[10.5px] font-semibold text-white shadow-sm tabular-nums transition-transform duration-150 hover:scale-105 cursor-pointer"
-                          >
-                            <ChatCircleDots size={11} weight="fill" aria-hidden="true" />
-                            {noteCommentCount}
-                          </button>
-                        )}
-                        <div className="flex items-start gap-2">
-                          <Info
-                            size={15}
-                            weight="fill"
-                            className="mt-0.5 shrink-0 text-amber-600"
-                            aria-hidden="true"
-                          />
-                          <div>
-                            {step.over.length > 0 && (
-                              <span className="mr-1.5 font-mono text-[11px] font-semibold text-amber-800">
-                                [{step.over.join(' · ')}]
-                              </span>
-                            )}
-                            <span>{step.text}</span>
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                  );
-                }
-
-                msgSeq += 1;
-                const stepNum = msgSeq;
-                const fi = indexMap.get(step.from) ?? 0;
-                const ti = indexMap.get(step.to) ?? 0;
-                const fromX = centerX(fi);
-                const toX = centerX(ti);
-                const isSelf = fi === ti;
-                const isDashed = step.arrow === 'async';
-                const strokeColor = active ? 'var(--arch-ink-secondary)' : 'var(--arch-ink-subtle)';
-
-                const stepCommentCount = seqComments.get(step.id) ?? 0;
-
-                if (isSelf) {
-                  return (
-                    <div
-                      key={step.id}
-                      data-seq-id={step.id}
-                      onClick={() => onSelectTarget({ kind: 'node', diagram: sequence.id, id: step.id })}
-                      onDoubleClick={() => onInspectTarget({ kind: 'node', diagram: sequence.id, id: step.id })}
-                      className={[
-                        'relative min-h-[58px] rounded-lg transition-colors duration-150 cursor-pointer',
-                        selectedTarget?.kind === 'node' &&
-                        selectedTarget.diagram === sequence.id &&
-                        selectedTarget.id === step.id
-                          ? 'bg-blue-50/70 ring-1 ring-blue-400'
-                          : 'hover:bg-slate-50/70',
-                        active ? '' : 'opacity-35',
-                      ].join(' ')}
-                    >
-                      <svg
-                        width={totalW}
-                        height={54}
-                        className="pointer-events-none overflow-visible"
-                        aria-hidden="true"
-                      >
-                        <path
-                          d={`M ${fromX} 10 H ${fromX + 54} V 42 H ${fromX + 7}`}
-                          fill="none"
-                          stroke={strokeColor}
-                          strokeWidth={1.75}
-                          strokeDasharray={isDashed ? '5 4' : undefined}
-                        />
-                        <polygon
-                          points={`${fromX},42 ${fromX + 9},37 ${fromX + 9},47`}
-                          fill={strokeColor}
-                        />
-                        <circle cx={fromX} cy={10} r={3.5} fill="var(--arch-accent)" />
-                      </svg>
-                      <div
-                        className="absolute top-1.5 inline-flex max-w-[280px] items-center gap-1.5 rounded-md bg-white/95 px-2 py-1 text-[12px] leading-snug text-slate-800"
-                        style={{ left: fromX + 64 }}
-                      >
-                        <span className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-blue-600 text-[10px] font-bold text-white tabular-nums">
-                          {stepNum}
-                        </span>
-                        <span className="font-medium">{step.label}</span>
-                        {stepCommentCount > 0 && (
-                          <button
-                            type="button"
-                            onClick={(ev) => {
-                              ev.stopPropagation();
-                              onInspectTarget({ kind: 'node', diagram: sequence.id, id: step.id });
-                            }}
-                            aria-label={t('graph.openCommentsAria', { count: stepCommentCount })}
-                            className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-rose-600 px-1.5 py-0.5 text-[10.5px] font-semibold text-white shadow-xs tabular-nums cursor-pointer"
-                          >
-                            <ChatCircleDots size={11} weight="fill" aria-hidden="true" />
-                            {stepCommentCount}
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  );
-                }
-
-                const minX = Math.min(fromX, toX);
-                const maxX = Math.max(fromX, toX);
-                const spanW = maxX - minX;
-                const goingRight = toX > fromX;
-                const labelW = Math.min(totalW - 24, Math.max(spanW - 16, 232));
-                const labelLeft = Math.max(
-                  12,
-                  Math.min(totalW - labelW - 12, (fromX + toX) / 2 - labelW / 2)
-                );
-
-                return (
-                  <div
-                    key={step.id}
-                    data-seq-id={step.id}
-                    onClick={() => onSelectTarget({ kind: 'node', diagram: sequence.id, id: step.id })}
-                    onDoubleClick={() => onInspectTarget({ kind: 'node', diagram: sequence.id, id: step.id })}
-                    className={[
-                      'group relative rounded-lg py-1 transition-colors duration-150 cursor-pointer',
+                {/* Top Participant Headers */}
+                <div
+                  className="relative z-10 grid"
+                  style={{ gridTemplateColumns: `repeat(${count}, ${colW}px)` }}
+                >
+                  {sequence.participants.map((p) => {
+                    const badge = p.badges[0];
+                    const st = badge ? badgeStyle(badge, ir) : null;
+                    const isSelected =
                       selectedTarget?.kind === 'node' &&
                       selectedTarget.diagram === sequence.id &&
-                      selectedTarget.id === step.id
-                        ? 'bg-blue-50/70 ring-1 ring-blue-400'
-                        : 'hover:bg-slate-50/70',
-                      active ? '' : 'opacity-35',
-                    ].join(' ')}
-                  >
-                    {/* Full unwrapped label sitting cleanly above the arrow */}
-                    <div
-                      className="mb-1 flex items-start justify-center px-1 text-center"
-                      style={{ marginLeft: labelLeft, width: labelW }}
-                    >
-                      <span className="inline-flex items-start gap-1.5 rounded-md bg-white/95 px-2 py-0.5 text-[12.5px] leading-snug text-slate-800">
-                        <span className="mt-0.5 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-blue-600 text-[10px] font-bold text-white tabular-nums">
-                          {stepNum}
-                        </span>
-                        <span className="text-left font-medium">{step.label}</span>
-                        {stepCommentCount > 0 && (
-                          <button
-                            type="button"
-                            onClick={(ev) => {
-                              ev.stopPropagation();
-                              onInspectTarget({ kind: 'node', diagram: sequence.id, id: step.id });
-                            }}
-                            aria-label={t('graph.openCommentsAria', { count: stepCommentCount })}
-                            className="mt-0.5 inline-flex shrink-0 items-center gap-0.5 rounded-full bg-rose-600 px-1.5 py-0.5 text-[10.5px] font-semibold text-white shadow-xs tabular-nums cursor-pointer"
-                          >
-                            <ChatCircleDots size={11} weight="fill" aria-hidden="true" />
-                            {stepCommentCount}
-                          </button>
-                        )}
-                      </span>
-                    </div>
-
-                    {/* Crisp SVG Vector Arrow connecting sender lifeline -> receiver lifeline */}
-                    <svg
-                      width={totalW}
-                      height={18}
-                      className="block overflow-visible"
-                      aria-hidden="true"
-                    >
-                      {/* Sender origin dot */}
-                      <circle cx={fromX} cy={9} r={3.5} fill="var(--arch-accent)" />
-                      {/* Receiver activation pill */}
-                      <rect
-                        x={toX - 4}
-                        y={1}
-                        width={8}
-                        height={16}
-                        rx={2}
-                        fill="var(--arch-accent-soft)"
-                        stroke="var(--arch-accent)"
-                        strokeWidth={1.2}
-                      />
-                      {/* Shaft */}
-                      <line
-                        x1={goingRight ? fromX + 3 : fromX - 3}
-                        y1={9}
-                        x2={goingRight ? toX - 11 : toX + 11}
-                        y2={9}
-                        stroke={strokeColor}
-                        strokeWidth={1.8}
-                        strokeDasharray={isDashed ? '6 4' : undefined}
-                      />
-                      {/* Arrowhead */}
-                      {goingRight ? (
-                        <polygon
-                          points={`${toX - 4},9 ${toX - 13},4.5 ${toX - 13},13.5`}
-                          fill={strokeColor}
-                        />
-                      ) : (
-                        <polygon
-                          points={`${toX + 4},9 ${toX + 13},4.5 ${toX + 13},13.5`}
-                          fill={strokeColor}
-                        />
-                      )}
-                    </svg>
-
-                    {step.note && (
-                      <div
-                        className="mt-1 text-center text-[11px] text-slate-500"
-                        style={{ marginLeft: labelLeft, width: labelW }}
-                      >
-                        {step.note}
+                      selectedTarget.id === p.id;
+                    const pCommentCount = seqComments.get(p.id) ?? 0;
+                    return (
+                      <div key={p.id} data-seq-id={p.id} className={inline ? 'px-1.5' : 'px-3'}>
+                        <div
+                          onClick={() => onSelectTarget({ kind: 'node', diagram: sequence.id, id: p.id })}
+                          onDoubleClick={() =>
+                            onInspectTarget?.({ kind: 'node', diagram: sequence.id, id: p.id })
+                          }
+                          className={[
+                            'relative rounded-xl border bg-white px-2.5 py-2 text-center shadow-2xs transition-colors duration-150 cursor-pointer',
+                            isSelected
+                              ? 'ring-2 ring-blue-600 border-blue-500'
+                              : 'border-slate-200 hover:border-slate-300',
+                          ].join(' ')}
+                          style={{
+                            borderTopWidth: st ? 3 : 1,
+                            borderTopColor: st ? st.dot : undefined,
+                          }}
+                        >
+                          {pCommentCount > 0 && onInspectTarget && (
+                            <button
+                              type="button"
+                              onClick={(ev) => {
+                                ev.stopPropagation();
+                                onInspectTarget({ kind: 'node', diagram: sequence.id, id: p.id });
+                              }}
+                              aria-label={t('graph.openCommentsAria', { count: pCommentCount })}
+                              className="absolute -top-2 -right-2 z-20 inline-flex items-center gap-0.5 rounded-full bg-rose-600 px-1.5 py-0.5 text-[10.5px] font-semibold text-white shadow-sm tabular-nums transition-transform duration-150 hover:scale-105 cursor-pointer"
+                            >
+                              <ChatCircleDots size={11} weight="fill" aria-hidden="true" />
+                              {pCommentCount}
+                            </button>
+                          )}
+                          <div className="truncate text-[13px] font-semibold text-slate-900 leading-snug">
+                            {p.title}
+                          </div>
+                          <div className="mt-0.5 flex items-center justify-center gap-1.5">
+                            <span className="font-mono text-[11px] text-slate-500">{p.id}</span>
+                            {badge && st && (
+                              <span
+                                className="inline-flex items-center rounded px-1.5 py-0.5 text-[11px] font-medium leading-none"
+                                style={{ backgroundColor: st.bg, color: st.text }}
+                              >
+                                {badge}
+                              </span>
+                            )}
+                          </div>
+                          {p.links.length > 0 && (
+                            <div className="mt-1.5 flex flex-wrap justify-center gap-1">
+                              {p.links.map((lnk, li) => (
+                                <RefLinkChip
+                                  key={`${lnk.diagram}-${lnk.element ?? li}`}
+                                  refTarget={lnk}
+                                  ir={ir}
+                                  onJumpRef={onJumpRef}
+                                  variant="node-chip"
+                                  siblingRefs={p.links}
+                                />
+                              ))}
+                            </div>
+                          )}
+                        </div>
                       </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-
-            {/* Bottom Mirrored Participant Footers */}
-            <div
-              className="relative z-10 grid"
-              style={{ gridTemplateColumns: `repeat(${count}, ${colW}px)` }}
-            >
-              {sequence.participants.map((p) => (
-                <div key={`foot-${p.id}`} className="px-6">
-                  <div className="rounded-lg border border-slate-200/80 bg-slate-50 px-2.5 py-1.5 text-center text-[12px] font-medium text-slate-600">
-                    {p.title}
-                  </div>
+                    );
+                  })}
                 </div>
-              ))}
+
+                {/* Sequence Steps (Messages + Notes) */}
+                <div className={inline ? 'relative z-10 my-4 space-y-3.5' : 'relative z-10 my-6 space-y-5'}>
+                  {sequence.steps.map((step) => {
+                    const active = evalCondition(step.when, decisions);
+                    if (!active && renderMode === 'clean') return null;
+
+                    if (step.kind === 'note') {
+                      const idxs = step.over
+                        .map((pid) => indexMap.get(pid))
+                        .filter((v): v is number => v !== undefined);
+                      const minIdx = idxs.length > 0 ? Math.min(...idxs) : 0;
+                      const maxIdx = idxs.length > 0 ? Math.max(...idxs) : count - 1;
+                      const noteW = Math.min(
+                        totalW - 16,
+                        Math.max(Math.min(300, totalW - 16), (maxIdx - minIdx + 1) * colW - 24)
+                      );
+                      const midX = (centerX(minIdx) + centerX(maxIdx)) / 2;
+                      const leftPx = Math.max(8, Math.min(totalW - noteW - 8, midX - noteW / 2));
+
+                      const noteCommentCount = seqComments.get(step.id) ?? 0;
+                      const isNoteSelected =
+                        selectedTarget?.kind === 'node' &&
+                        selectedTarget.diagram === sequence.id &&
+                        selectedTarget.id === step.id;
+
+                      return (
+                        <div
+                          key={step.id}
+                          data-seq-id={step.id}
+                          className={['relative py-0.5', active ? '' : 'opacity-35'].join(' ')}
+                        >
+                          <div
+                            onClick={() =>
+                              onSelectTarget({ kind: 'node', diagram: sequence.id, id: step.id })
+                            }
+                            onDoubleClick={() =>
+                              onInspectTarget?.({ kind: 'node', diagram: sequence.id, id: step.id })
+                            }
+                            className={[
+                              'relative rounded-xl border px-3 py-2 text-[12px] leading-relaxed shadow-2xs transition-colors duration-150 cursor-pointer',
+                              isNoteSelected ? 'ring-2 ring-blue-500' : '',
+                            ].join(' ')}
+                            style={{
+                              marginLeft: leftPx,
+                              width: noteW,
+                              backgroundColor: 'var(--arch-tone-amber-bg)',
+                              borderColor: isNoteSelected
+                                ? 'var(--arch-accent)'
+                                : 'var(--arch-tone-amber-border)',
+                              color: 'var(--arch-tone-amber-ink)',
+                            }}
+                          >
+                            {noteCommentCount > 0 && onInspectTarget && (
+                              <button
+                                type="button"
+                                onClick={(ev) => {
+                                  ev.stopPropagation();
+                                  onInspectTarget({ kind: 'node', diagram: sequence.id, id: step.id });
+                                }}
+                                aria-label={t('graph.openCommentsAria', { count: noteCommentCount })}
+                                className="absolute -top-2 -right-2 z-20 inline-flex items-center gap-0.5 rounded-full bg-rose-600 px-1.5 py-0.5 text-[10.5px] font-semibold text-white shadow-sm tabular-nums transition-transform duration-150 hover:scale-105 cursor-pointer"
+                              >
+                                <ChatCircleDots size={11} weight="fill" aria-hidden="true" />
+                                {noteCommentCount}
+                              </button>
+                            )}
+                            <div className="flex items-start gap-2">
+                              <Info
+                                size={15}
+                                weight="fill"
+                                className="mt-0.5 shrink-0"
+                                style={{ color: 'var(--arch-tone-amber-muted)' }}
+                                aria-hidden="true"
+                              />
+                              <div className="min-w-0">
+                                {step.over.length > 0 && (
+                                  <span
+                                    className="mr-1.5 font-mono text-[11px] font-semibold"
+                                    style={{ color: 'var(--arch-tone-amber-muted)' }}
+                                  >
+                                    [{step.over.join(' · ')}]
+                                  </span>
+                                )}
+                                <span>{step.text}</span>
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    }
+
+                    msgSeq += 1;
+                    const stepNum = msgSeq;
+                    const fi = indexMap.get(step.from) ?? 0;
+                    const ti = indexMap.get(step.to) ?? 0;
+                    const fromX = centerX(fi);
+                    const toX = centerX(ti);
+                    const isSelf = fi === ti;
+                    const isDashed = step.arrow === 'async';
+                    const strokeColor = active
+                      ? 'var(--arch-ink-secondary)'
+                      : 'var(--arch-ink-subtle)';
+
+                    const stepCommentCount = seqComments.get(step.id) ?? 0;
+
+                    if (isSelf) {
+                      // 最右列自动镜像到生命线左侧，并用正常文档流撑开高度，杜绝右界挤压与纵向溢出
+                      const loopW = 46;
+                      const flipLeft = count > 1 && fi === count - 1;
+                      const singleParticipant = count === 1;
+                      const rightAvail = totalW - (fromX + loopW + 14);
+                      const leftAvail = fromX - loopW - 14;
+                      const selfLabelMaxW = singleParticipant
+                        ? Math.max(160, totalW - 24)
+                        : flipLeft
+                          ? Math.max(160, Math.min(340, leftAvail))
+                          : Math.max(160, Math.min(340, rightAvail));
+                      const selfLabelLeft = singleParticipant
+                        ? 12
+                        : flipLeft
+                          ? Math.max(8, fromX - loopW - 10 - selfLabelMaxW)
+                          : fromX + loopW + 10;
+
+                      return (
+                        <div
+                          key={step.id}
+                          data-seq-id={step.id}
+                          onClick={() =>
+                            onSelectTarget({ kind: 'node', diagram: sequence.id, id: step.id })
+                          }
+                          onDoubleClick={() =>
+                            onInspectTarget?.({ kind: 'node', diagram: sequence.id, id: step.id })
+                          }
+                          className={[
+                            'relative min-h-[56px] rounded-lg transition-colors duration-150 cursor-pointer',
+                            selectedTarget?.kind === 'node' &&
+                            selectedTarget.diagram === sequence.id &&
+                            selectedTarget.id === step.id
+                              ? 'bg-blue-50/70 ring-1 ring-blue-400'
+                              : 'hover:bg-slate-50/70',
+                            active ? '' : 'opacity-35',
+                          ].join(' ')}
+                        >
+                          <svg
+                            width={totalW}
+                            height={54}
+                            className="pointer-events-none absolute top-0 left-0 overflow-visible"
+                            aria-hidden="true"
+                          >
+                            {flipLeft ? (
+                              <>
+                                <path
+                                  d={`M ${fromX} 12 H ${fromX - loopW} V 42 H ${fromX - 7}`}
+                                  fill="none"
+                                  stroke={strokeColor}
+                                  strokeWidth={1.75}
+                                  strokeDasharray={isDashed ? '5 4' : undefined}
+                                />
+                                <polygon
+                                  points={`${fromX},42 ${fromX - 9},37 ${fromX - 9},47`}
+                                  fill={strokeColor}
+                                />
+                              </>
+                            ) : (
+                              <>
+                                <path
+                                  d={`M ${fromX} 12 H ${fromX + loopW} V 42 H ${fromX + 7}`}
+                                  fill="none"
+                                  stroke={strokeColor}
+                                  strokeWidth={1.75}
+                                  strokeDasharray={isDashed ? '5 4' : undefined}
+                                />
+                                <polygon
+                                  points={`${fromX},42 ${fromX + 9},37 ${fromX + 9},47`}
+                                  fill={strokeColor}
+                                />
+                              </>
+                            )}
+                            <circle cx={fromX} cy={12} r={3.5} fill="var(--arch-accent)" />
+                          </svg>
+
+                          <div
+                            className={[
+                              'relative z-10 flex flex-col py-1.5',
+                              singleParticipant
+                                ? 'pt-14 items-center text-center'
+                                : flipLeft
+                                  ? 'items-end text-right'
+                                  : 'items-start text-left',
+                            ].join(' ')}
+                            style={{ marginLeft: selfLabelLeft, width: selfLabelMaxW }}
+                          >
+                            <span className="inline-flex max-w-full items-start gap-1.5 rounded-md border border-slate-200/70 bg-white/95 px-2.5 py-1 text-[12.5px] leading-snug text-slate-800 shadow-2xs">
+                              <span className="mt-0.5 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-blue-600 text-[10px] font-bold text-white tabular-nums">
+                                {stepNum}
+                              </span>
+                              <span className="text-left font-medium break-words">{step.label}</span>
+                              {stepCommentCount > 0 && onInspectTarget && (
+                                <button
+                                  type="button"
+                                  onClick={(ev) => {
+                                    ev.stopPropagation();
+                                    onInspectTarget({
+                                      kind: 'node',
+                                      diagram: sequence.id,
+                                      id: step.id,
+                                    });
+                                  }}
+                                  aria-label={t('graph.openCommentsAria', { count: stepCommentCount })}
+                                  className="mt-0.5 inline-flex shrink-0 items-center gap-0.5 rounded-full bg-rose-600 px-1.5 py-0.5 text-[10.5px] font-semibold text-white shadow-xs tabular-nums cursor-pointer"
+                                >
+                                  <ChatCircleDots size={11} weight="fill" aria-hidden="true" />
+                                  {stepCommentCount}
+                                </button>
+                              )}
+                            </span>
+                            {step.note && (
+                              <div className="mt-1 text-[11px] text-slate-500">{step.note}</div>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    }
+
+                    const minX = Math.min(fromX, toX);
+                    const maxX = Math.max(fromX, toX);
+                    const spanW = maxX - minX;
+                    const goingRight = toX > fromX;
+                    const labelW = Math.min(totalW - 16, Math.max(spanW - 12, 220));
+                    const labelLeft = Math.max(
+                      8,
+                      Math.min(totalW - labelW - 8, (fromX + toX) / 2 - labelW / 2)
+                    );
+
+                    return (
+                      <div
+                        key={step.id}
+                        data-seq-id={step.id}
+                        onClick={() =>
+                          onSelectTarget({ kind: 'node', diagram: sequence.id, id: step.id })
+                        }
+                        onDoubleClick={() =>
+                          onInspectTarget?.({ kind: 'node', diagram: sequence.id, id: step.id })
+                        }
+                        className={[
+                          'group relative rounded-lg py-1 transition-colors duration-150 cursor-pointer',
+                          selectedTarget?.kind === 'node' &&
+                          selectedTarget.diagram === sequence.id &&
+                          selectedTarget.id === step.id
+                            ? 'bg-blue-50/70 ring-1 ring-blue-400'
+                            : 'hover:bg-slate-50/70',
+                          active ? '' : 'opacity-35',
+                        ].join(' ')}
+                      >
+                        {/* Full unwrapped label sitting cleanly above the arrow */}
+                        <div
+                          className="mb-1 flex items-start justify-center px-1 text-center"
+                          style={{ marginLeft: labelLeft, width: labelW }}
+                        >
+                          <span className="inline-flex items-start gap-1.5 rounded-md bg-white/95 px-2 py-0.5 text-[12.5px] leading-snug text-slate-800">
+                            <span className="mt-0.5 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-blue-600 text-[10px] font-bold text-white tabular-nums">
+                              {stepNum}
+                            </span>
+                            <span className="text-left font-medium">{step.label}</span>
+                            {stepCommentCount > 0 && onInspectTarget && (
+                              <button
+                                type="button"
+                                onClick={(ev) => {
+                                  ev.stopPropagation();
+                                  onInspectTarget({
+                                    kind: 'node',
+                                    diagram: sequence.id,
+                                    id: step.id,
+                                  });
+                                }}
+                                aria-label={t('graph.openCommentsAria', { count: stepCommentCount })}
+                                className="mt-0.5 inline-flex shrink-0 items-center gap-0.5 rounded-full bg-rose-600 px-1.5 py-0.5 text-[10.5px] font-semibold text-white shadow-xs tabular-nums cursor-pointer"
+                              >
+                                <ChatCircleDots size={11} weight="fill" aria-hidden="true" />
+                                {stepCommentCount}
+                              </button>
+                            )}
+                          </span>
+                        </div>
+
+                        {/* Crisp SVG Vector Arrow connecting sender lifeline -> receiver lifeline */}
+                        <svg
+                          width={totalW}
+                          height={18}
+                          className="block overflow-visible"
+                          aria-hidden="true"
+                        >
+                          {/* Sender origin dot */}
+                          <circle cx={fromX} cy={9} r={3.5} fill="var(--arch-accent)" />
+                          {/* Receiver activation pill */}
+                          <rect
+                            x={toX - 4}
+                            y={1}
+                            width={8}
+                            height={16}
+                            rx={2}
+                            fill="var(--arch-accent-soft)"
+                            stroke="var(--arch-accent)"
+                            strokeWidth={1.2}
+                          />
+                          {/* Shaft */}
+                          <line
+                            x1={goingRight ? fromX + 3 : fromX - 3}
+                            y1={9}
+                            x2={goingRight ? toX - 11 : toX + 11}
+                            y2={9}
+                            stroke={strokeColor}
+                            strokeWidth={1.8}
+                            strokeDasharray={isDashed ? '6 4' : undefined}
+                          />
+                          {/* Arrowhead */}
+                          {goingRight ? (
+                            <polygon
+                              points={`${toX - 4},9 ${toX - 13},4.5 ${toX - 13},13.5`}
+                              fill={strokeColor}
+                            />
+                          ) : (
+                            <polygon
+                              points={`${toX + 4},9 ${toX + 13},4.5 ${toX + 13},13.5`}
+                              fill={strokeColor}
+                            />
+                          )}
+                        </svg>
+
+                        {step.note && (
+                          <div
+                            className="mt-1 text-center text-[11px] text-slate-500"
+                            style={{ marginLeft: labelLeft, width: labelW }}
+                          >
+                            {step.note}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* Bottom Mirrored Participant Footers */}
+                <div
+                  className="relative z-10 grid"
+                  style={{ gridTemplateColumns: `repeat(${count}, ${colW}px)` }}
+                >
+                  {sequence.participants.map((p) => (
+                    <div key={`foot-${p.id}`} className={inline ? 'px-2' : 'px-6'}>
+                      <div className="truncate rounded-lg border border-slate-200/80 bg-slate-50 px-2 py-1.5 text-center text-[12px] font-medium text-slate-600">
+                        {p.title}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
             </div>
-          </div>
-        </div>
-      </div>
+          );
+        }}
+      </ZoomableCanvasStage>
     </div>
   );
 }
@@ -1125,6 +1251,7 @@ export function TableView({
   selectedTarget,
   selectedGraphNode,
   refFilter,
+  inline = false,
   onJumpRef,
   onApplyRefFilter,
   onClearRefFilter,
@@ -1143,11 +1270,12 @@ export function TableView({
   selectedTarget: CommentTarget | null;
   selectedGraphNode: { diagram: string; nodeId: string; title: string } | null;
   refFilter: TableRefFilter | null;
+  inline?: boolean;
   onJumpRef: (ref: RefTarget) => void;
   onApplyRefFilter: (filter: TableRefFilter) => void;
   onClearRefFilter: () => void;
   onSelectTarget: (t: CommentTarget | null) => void;
-  onInspectTarget: (t: CommentTarget) => void;
+  onInspectTarget?: (t: CommentTarget) => void;
   onChangeDecision: (id: string, value: DecisionValue) => void;
   onToggleRenderMode: (mode: 'ghost' | 'clean') => void;
   onCreateIssue?: (payload: {
@@ -1372,6 +1500,15 @@ export function TableView({
       activeRefFilter.nodeId === selectedGraphNode.nodeId
     );
 
+  const hasToolbarControls =
+    showSearch || showCategory || showBadgeFilter || showQuickNodeFilter || hasFilter;
+  const showActionsColumn =
+    Boolean(onInspectTarget) ||
+    (boards.length > 0 && Boolean(onCreateIssue)) ||
+    table.rows.some(
+      (row) => row.refs.length > 0 || normalizeCodeAnchors(row.codeRefs, row.code, ir.meta).length > 0
+    );
+
   return (
     <div className="flex h-full flex-col bg-white">
       <ContextualBranchBar
@@ -1381,18 +1518,21 @@ export function TableView({
         comments={comments}
         onChangeDecision={onChangeDecision}
         onToggleRenderMode={onToggleRenderMode}
-        onInspectDecision={(id) => onInspectTarget({ kind: 'decision', id })}
+        onInspectDecision={onInspectTarget ? (id) => onInspectTarget({ kind: 'decision', id }) : undefined}
       />
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-4 py-2">
-        <div className="flex min-w-0 items-center gap-2">
-          <h3 className="truncate text-[13px] font-semibold text-slate-900">{table.title}</h3>
-          <span className="shrink-0 rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600 tabular-nums">
-            {hasFilter
-              ? t('table.matchedRows', { visible: visibleRows.length, active: activeTotal })
-              : t('table.activeRows', { active: activeTotal, total: table.rows.length })}
-          </span>
-        </div>
-        {(showSearch || showCategory || showBadgeFilter || showQuickNodeFilter || hasFilter) && (
+      {(!inline || hasToolbarControls) && (
+        <div className={`flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 ${inline ? 'px-3 py-1.5' : 'px-4 py-2'}`}>
+          <div className="flex min-w-0 items-center gap-2">
+            {!inline && (
+              <h3 className="truncate text-[13px] font-semibold text-slate-900">{table.title}</h3>
+            )}
+            <span className="shrink-0 text-[12px] text-slate-500 tabular-nums">
+              {hasFilter
+                ? t('table.matchedRows', { visible: visibleRows.length, active: activeTotal })
+                : t('table.activeRows', { active: activeTotal, total: table.rows.length })}
+            </span>
+          </div>
+          {hasToolbarControls && (
           <div className="flex flex-wrap items-center gap-1.5">
             {showQuickNodeFilter && selectedGraphNode && (
               <button
@@ -1583,7 +1723,8 @@ export function TableView({
             )}
           </div>
         )}
-      </div>
+        </div>
+      )}
       {activeRefFilter && (
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-indigo-200/80 bg-indigo-50/75 px-4 py-1.5 text-[12px] text-indigo-900">
           <div className="flex min-w-0 items-center gap-1.5">
@@ -1626,16 +1767,18 @@ export function TableView({
                   {col}
                 </th>
               ))}
-              <th className="w-28 px-2 py-2 font-semibold text-right whitespace-nowrap">
-                {t('table.colLinks')}
-              </th>
+              {showActionsColumn && (
+                <th className="w-28 px-2 py-2 font-semibold text-right whitespace-nowrap">
+                  {t('table.colLinks')}
+                </th>
+              )}
             </tr>
           </thead>
           <tbody ref={tbodyRef} className="divide-y divide-slate-100">
             {visibleRows.length === 0 ? (
               <tr>
                 <td
-                  colSpan={table.columns.length + 1}
+                  colSpan={table.columns.length + (showActionsColumn ? 1 : 0)}
                   className="px-4 py-10 text-center text-xs text-slate-500"
                 >
                   {t('table.noMatchedRows')}
@@ -1692,14 +1835,18 @@ export function TableView({
                         { kind: 'separator' as const, id: 'sep-copy' },
                       ]
                     : []),
-                  {
-                    kind: 'item',
-                    id: 'inspect',
-                    label: t('contextMenu.inspectAndComment'),
-                    icon: <Info size={13} aria-hidden="true" />,
-                    onSelect: () =>
-                      onInspectTarget({ kind: 'table_row', table: table.id, rowId: row.id }),
-                  },
+                  ...(onInspectTarget
+                    ? [
+                        {
+                          kind: 'item' as const,
+                          id: 'inspect',
+                          label: t('contextMenu.inspectAndComment'),
+                          icon: <Info size={13} aria-hidden="true" />,
+                          onSelect: () =>
+                            onInspectTarget({ kind: 'table_row', table: table.id, rowId: row.id }),
+                        },
+                      ]
+                    : []),
                   ...(row.refs.length > 0
                     ? [
                         { kind: 'separator' as const, id: 'sep-refs' },
@@ -1725,7 +1872,7 @@ export function TableView({
                         onSelectTarget({ kind: 'table_row', table: table.id, rowId: row.id })
                       }
                       onDoubleClick={() =>
-                        onInspectTarget({ kind: 'table_row', table: table.id, rowId: row.id })
+                        onInspectTarget?.({ kind: 'table_row', table: table.id, rowId: row.id })
                       }
                       className={[
                         'transition-colors cursor-pointer',
@@ -1790,70 +1937,74 @@ export function TableView({
                         </td>
                       );
                     })}
-                    <td className="px-2 py-2 text-right whitespace-nowrap">
-                      <div className="inline-flex items-center gap-0.5">
-                        {normalizeCodeAnchors(row.codeRefs, row.code, ir.meta).map((anchor, ci) => (
-                          <CodeAnchorInlineChip key={`${anchor.raw}-${ci}`} anchor={anchor} />
-                        ))}
-                        {row.refs.map((rf, ri) => (
-                          <RefLinkChip
-                            key={`${rf.diagram}-${rf.element ?? ri}`}
-                            refTarget={rf}
-                            ir={ir}
-                            onJumpRef={onJumpRef}
-                            variant="table-action"
-                            siblingRefs={row.refs}
-                          />
-                        ))}
-                        {boards.length > 0 && onCreateIssue && (
-                          <Tooltip.Root>
-                            <Tooltip.Trigger
+                    {showActionsColumn && (
+                      <td className="px-2 py-2 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-0.5">
+                          {normalizeCodeAnchors(row.codeRefs, row.code, ir.meta).map((anchor, ci) => (
+                            <CodeAnchorInlineChip key={`${anchor.raw}-${ci}`} anchor={anchor} />
+                          ))}
+                          {row.refs.map((rf, ri) => (
+                            <RefLinkChip
+                              key={`${rf.diagram}-${rf.element ?? ri}`}
+                              refTarget={rf}
+                              ir={ir}
+                              onJumpRef={onJumpRef}
+                              variant="table-action"
+                              siblingRefs={row.refs}
+                            />
+                          ))}
+                          {boards.length > 0 && onCreateIssue && (
+                            <Tooltip.Root>
+                              <Tooltip.Trigger
+                                type="button"
+                                onClick={(ev) => {
+                                  ev.stopPropagation();
+                                  openCreateIssueForRow(row);
+                                }}
+                                aria-label="从此行转为看板卡片"
+                                className="inline-flex h-6 items-center gap-0.5 rounded px-1.5 text-[11px] font-medium text-slate-500 transition-colors hover:bg-blue-50 hover:text-blue-700 cursor-pointer"
+                              >
+                                <Plus size={11} aria-hidden="true" />
+                                <span>建单</span>
+                              </Tooltip.Trigger>
+                              <Tooltip.Portal>
+                                <Tooltip.Positioner sideOffset={4} className="z-50">
+                                  <Tooltip.Popup className="rounded-md bg-slate-900 px-2 py-1 text-[11px] text-white shadow">
+                                    从此行一键创建看板单据（自动关联 @{table.id}#{row.id}）
+                                  </Tooltip.Popup>
+                                </Tooltip.Positioner>
+                              </Tooltip.Portal>
+                            </Tooltip.Root>
+                          )}
+                          {onInspectTarget && (
+                            <button
                               type="button"
                               onClick={(ev) => {
                                 ev.stopPropagation();
-                                openCreateIssueForRow(row);
+                                onInspectTarget({ kind: 'table_row', table: table.id, rowId: row.id });
                               }}
-                              aria-label="从此行转为看板卡片"
-                              className="inline-flex h-6 items-center gap-0.5 rounded px-1.5 text-[11px] font-medium text-slate-500 transition-colors hover:bg-blue-50 hover:text-blue-700 cursor-pointer"
+                              className={
+                                cCount > 0
+                                  ? 'inline-flex items-center gap-0.5 rounded-full bg-rose-600 px-1.5 py-0.5 text-[10.5px] font-semibold text-white shadow-2xs tabular-nums transition-colors hover:bg-rose-700 cursor-pointer'
+                                  : 'relative rounded p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-800 cursor-pointer'
+                              }
+                              aria-label={
+                                cCount > 0
+                                  ? t('graph.openCommentsAria', { count: cCount })
+                                  : t('table.addRowCommentAria')
+                              }
                             >
-                              <Plus size={11} aria-hidden="true" />
-                              <span>建单</span>
-                            </Tooltip.Trigger>
-                            <Tooltip.Portal>
-                              <Tooltip.Positioner sideOffset={4} className="z-50">
-                                <Tooltip.Popup className="rounded-md bg-slate-900 px-2 py-1 text-[11px] text-white shadow">
-                                  从此行一键创建看板单据（自动关联 @{table.id}#{row.id}）
-                                </Tooltip.Popup>
-                              </Tooltip.Positioner>
-                            </Tooltip.Portal>
-                          </Tooltip.Root>
-                        )}
-                        <button
-                          type="button"
-                          onClick={(ev) => {
-                            ev.stopPropagation();
-                            onInspectTarget({ kind: 'table_row', table: table.id, rowId: row.id });
-                          }}
-                          className={
-                            cCount > 0
-                              ? 'inline-flex items-center gap-0.5 rounded-full bg-rose-600 px-1.5 py-0.5 text-[10.5px] font-semibold text-white shadow-2xs tabular-nums transition-colors hover:bg-rose-700 cursor-pointer'
-                              : 'relative rounded p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-800 cursor-pointer'
-                          }
-                          aria-label={
-                            cCount > 0
-                              ? t('graph.openCommentsAria', { count: cCount })
-                              : t('table.addRowCommentAria')
-                          }
-                        >
-                          <ChatCircleDots
-                            size={cCount > 0 ? 11 : 14}
-                            weight={cCount > 0 ? 'fill' : 'regular'}
-                            aria-hidden="true"
-                          />
-                          {cCount > 0 && <span>{cCount}</span>}
-                        </button>
-                      </div>
-                    </td>
+                              <ChatCircleDots
+                                size={cCount > 0 ? 11 : 14}
+                                weight={cCount > 0 ? 'fill' : 'regular'}
+                                aria-hidden="true"
+                              />
+                              {cCount > 0 && <span>{cCount}</span>}
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    )}
                   </tr>
                   </ArchContextMenu>
                 );
@@ -2037,6 +2188,7 @@ export function DocView({
   comments,
   issues = [],
   selectedTarget,
+  inline = false,
   onJumpRef,
   onSelectTarget,
   onInspectTarget,
@@ -2052,9 +2204,10 @@ export function DocView({
   comments: CommentEntry[];
   issues?: IssueEntry[];
   selectedTarget: CommentTarget | null;
+  inline?: boolean;
   onJumpRef: (ref: RefTarget) => void;
   onSelectTarget: (t: CommentTarget | null) => void;
-  onInspectTarget: (t: CommentTarget) => void;
+  onInspectTarget?: (t: CommentTarget) => void;
   onChangeDecision: (id: string, value: DecisionValue) => void;
   onApplyPreset: (preset: PresetDef) => void;
   onToggleRenderMode: (mode: 'ghost' | 'clean') => void;
@@ -2204,20 +2357,24 @@ export function DocView({
             { kind: 'separator' as const, id: 'sep-copy' },
           ]
         : []),
-      {
-        kind: 'item',
-        id: 'inspect',
-        label: t('contextMenu.inspectAndComment'),
-        icon: <Info size={13} aria-hidden="true" />,
-        onSelect: () => onInspectTarget({ kind: 'doc_block', doc: doc.id, blockId: b.id }),
-      },
+      ...(onInspectTarget
+        ? [
+            {
+              kind: 'item' as const,
+              id: 'inspect',
+              label: t('contextMenu.inspectAndComment'),
+              icon: <Info size={13} aria-hidden="true" />,
+              onSelect: () => onInspectTarget({ kind: 'doc_block', doc: doc.id, blockId: b.id }),
+            },
+          ]
+        : []),
     ];
     return (
       <ArchContextMenu key={b.id} items={blockMenuItems}>
         <div
           data-block-id={b.id}
           onClick={() => onSelectTarget({ kind: 'doc_block', doc: doc.id, blockId: b.id })}
-          onDoubleClick={() => onInspectTarget({ kind: 'doc_block', doc: doc.id, blockId: b.id })}
+          onDoubleClick={() => onInspectTarget?.({ kind: 'doc_block', doc: doc.id, blockId: b.id })}
           className={[
             'relative rounded-xl border px-3.5 py-2.5 text-xs leading-relaxed transition-colors duration-150 cursor-pointer',
             style.wrap,
@@ -2225,7 +2382,7 @@ export function DocView({
             isSelected ? 'ring-2 ring-blue-600' : '',
           ].join(' ')}
         >
-          {commentCount > 0 && (
+          {commentCount > 0 && onInspectTarget && (
             <button
               type="button"
               onClick={(ev) => {
@@ -2274,10 +2431,10 @@ export function DocView({
         comments={comments}
         onChangeDecision={onChangeDecision}
         onToggleRenderMode={onToggleRenderMode}
-        onInspectDecision={(id) => onInspectTarget({ kind: 'decision', id })}
+        onInspectDecision={onInspectTarget ? (id) => onInspectTarget({ kind: 'decision', id }) : undefined}
       />
       <ArchContextMenu items={docCanvasMenuItems}>
-        <div ref={docScrollRef} className="arch-doc-canvas flex-1 overflow-auto space-y-3 p-4">
+        <div ref={docScrollRef} className={`arch-doc-canvas flex-1 overflow-auto space-y-3 ${inline ? 'p-3' : 'p-4'}`}>
           {doc.blocks.map((b) => renderBlock(b))}
         </div>
       </ArchContextMenu>

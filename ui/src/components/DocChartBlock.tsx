@@ -398,7 +398,7 @@ export function DocChartBlock({
   commentCount?: number;
   onJumpRef?: (ref: RefTarget) => void;
   onSelectTarget: (t: CommentTarget | null) => void;
-  onInspectTarget: (t: CommentTarget) => void;
+  onInspectTarget?: (t: CommentTarget) => void;
   onChangeDecision: (id: string, value: DecisionValue) => void;
   onApplyPreset: (preset: PresetDef) => void;
 }) {
@@ -843,7 +843,7 @@ export function DocChartBlock({
       <div
         data-block-id={block.id}
         onClick={() => onSelectTarget({ kind: 'doc_block', doc: docId, blockId: block.id })}
-        onDoubleClick={() => onInspectTarget({ kind: 'doc_block', doc: docId, blockId: block.id })}
+        onDoubleClick={() => onInspectTarget?.({ kind: 'doc_block', doc: docId, blockId: block.id })}
         className={[
           'relative rounded-xl border border-slate-200 bg-white p-4 shadow-2xs transition-colors duration-150',
           active ? '' : 'opacity-35 border-dashed',
@@ -935,7 +935,7 @@ export function DocChartBlock({
       <div
         data-block-id={block.id}
         onClick={() => onSelectTarget({ kind: 'doc_block', doc: docId, blockId: block.id })}
-        onDoubleClick={() => onInspectTarget({ kind: 'doc_block', doc: docId, blockId: block.id })}
+        onDoubleClick={() => onInspectTarget?.({ kind: 'doc_block', doc: docId, blockId: block.id })}
         className={[
           'relative rounded-xl border border-slate-200 bg-white p-3.5 shadow-2xs transition-colors duration-150 cursor-pointer',
           active ? '' : 'opacity-35 border-dashed',
@@ -1006,14 +1006,14 @@ export function DocChartBlock({
     <div
       data-block-id={block.id}
       onClick={() => onSelectTarget({ kind: 'doc_block', doc: docId, blockId: block.id })}
-      onDoubleClick={() => onInspectTarget({ kind: 'doc_block', doc: docId, blockId: block.id })}
+      onDoubleClick={() => onInspectTarget?.({ kind: 'doc_block', doc: docId, blockId: block.id })}
       className={[
         'relative flex flex-col rounded-xl border border-slate-200 bg-white shadow-2xs transition-colors duration-150',
         active ? '' : 'opacity-35 border-dashed',
         selected ? 'ring-2 ring-blue-600' : 'hover:border-slate-300',
       ].join(' ')}
     >
-      {commentCount > 0 && (
+      {commentCount > 0 && onInspectTarget && (
         <button
           type="button"
           onClick={(ev) => {

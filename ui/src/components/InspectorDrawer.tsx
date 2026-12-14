@@ -3,6 +3,7 @@ import { Tooltip } from '@base-ui/react/tooltip';
 import {
   ArrowCounterClockwise,
   ArrowSquareIn,
+  ArrowUpRight,
   ChatCircleDots,
   Check,
   CheckCircle,
@@ -34,10 +35,13 @@ import type {
 } from '../types/arch';
 import {
   badgeStyle,
+  evalCondition,
   extractSimpleActivation,
   findDocBlock,
+  findUiElement,
   isNodeDeprecated,
   resolveNode,
+  uiNodeDisplayTitle,
 } from '../lib/eval';
 import { copyText } from '../lib/api';
 import { formatTargetCopyId } from '../lib/copyId';
@@ -161,6 +165,32 @@ function describeCommentTarget(ir: WorkspaceIr, t: CommentTarget, locale: Locale
           kindLabel: formatMessage(locale, 'inspector.kindSequence'),
           diagramTitle: seq.title,
           elementTitle: title,
+          rawRef: `${t.diagram}#${t.id}`,
+        };
+      }
+      const ui = (ir.uis ?? []).find((x) => x.id === t.diagram);
+      if (ui) {
+        const hit = findUiElement(ui, t.id);
+        if (hit?.type === 'screen') {
+          return {
+            kindLabel: formatMessage(locale, 'inspector.kindUiScreen'),
+            diagramTitle: ui.title,
+            elementTitle: hit.screen.title,
+            rawRef: `${t.diagram}#${t.id}`,
+          };
+        }
+        if (hit?.type === 'node') {
+          return {
+            kindLabel: formatMessage(locale, 'inspector.kindUi'),
+            diagramTitle: ui.title,
+            elementTitle: uiNodeDisplayTitle(hit.node),
+            rawRef: `${t.diagram}#${t.id}`,
+          };
+        }
+        return {
+          kindLabel: formatMessage(locale, 'inspector.kindUi'),
+          diagramTitle: ui.title,
+          elementTitle: t.id,
           rawRef: `${t.diagram}#${t.id}`,
         };
       }
@@ -777,9 +807,56 @@ export function InspectorDrawer({
           };
         }
       }
+      // UI prototype screen or recursive component node
+      const ui = (ir.uis ?? []).find((u) => u.id === activeTarget.diagram);
+      if (ui) {
+        const hit = findUiElement(ui, activeTarget.id);
+        if (hit?.type === 'screen') {
+          const sc = hit.screen;
+          const active = evalCondition(sc.when, decisions);
+          return {
+            title: sc.title,
+            subtitle: t('inspector.uiScreenSubtitle', { device: sc.device }),
+            kindBadge: `screen · ${sc.device}`,
+            badges: sc.badges,
+            fields: [] as { label: string; value: string }[],
+            note: sc.note ?? null,
+            go: null as RefTarget | null,
+            codeRefs: normalizeCodeAnchors(sc.codeRefs, sc.code, ir.meta),
+            links: sc.links,
+            backlinks: computeNodeBacklinks(ir, ui.id, sc.id, decisions, active),
+            uiElemId: sc.id,
+            uiDiagramId: ui.id,
+          };
+        }
+        if (hit?.type === 'node') {
+          const { screen, node } = hit;
+          const active = evalCondition(screen.when, decisions) && evalCondition(node.when, decisions);
+          const fields: { label: string; value: string }[] = [];
+          if (node.value) fields.push({ label: 'value', value: node.value });
+          if (node.sub) fields.push({ label: 'sub', value: node.sub });
+          if (node.variant) fields.push({ label: 'variant', value: node.variant });
+          if (node.placeholder) fields.push({ label: 'placeholder', value: node.placeholder });
+          if (node.items.length > 0) fields.push({ label: 'items', value: node.items.join(', ') });
+          return {
+            title: uiNodeDisplayTitle(node),
+            subtitle: t('inspector.uiNodeSubtitle', { kind: node.kind, screen: screen.title }),
+            kindBadge: node.kind,
+            badges: node.badges,
+            fields,
+            note: node.note ?? null,
+            go: node.go ?? null,
+            codeRefs: normalizeCodeAnchors(node.codeRefs, node.code, ir.meta),
+            links: node.links,
+            backlinks: computeNodeBacklinks(ir, ui.id, node.id, decisions, active),
+            uiElemId: node.id,
+            uiDiagramId: ui.id,
+          };
+        }
+      }
     }
     return null;
-  }, [activeTarget, selectedNode, ir, t]);
+  }, [activeTarget, selectedNode, ir, decisions, t]);
 
   const activePreferredDiagrams = useMemo(() => {
     const set = new Set<string>();
@@ -1222,11 +1299,66 @@ export function InspectorDrawer({
                   {selectedExtra && (
                     <div className="space-y-3.5 px-4 py-3.5">
                       <div>
-                        <h3 className="text-[14px] font-semibold leading-snug text-slate-900">
-                          {selectedExtra.title}
-                        </h3>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {'kindBadge' in selectedExtra && selectedExtra.kindBadge && (
+                            <span className="inline-flex shrink-0 items-center rounded-md border border-blue-200 bg-blue-50 px-1.5 py-0.5 font-mono text-[10.5px] font-semibold text-blue-700">
+                              {selectedExtra.kindBadge}
+                            </span>
+                          )}
+                          <h3 className="text-[14px] font-semibold leading-snug text-slate-900">
+                            {selectedExtra.title}
+                          </h3>
+                        </div>
                         <p className="mt-0.5 text-[12px] text-slate-500">{selectedExtra.subtitle}</p>
                       </div>
+
+                      {'badges' in selectedExtra &&
+                        selectedExtra.badges &&
+                        selectedExtra.badges.length > 0 && (
+                          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[12px]">
+                            {selectedExtra.badges.map((b) => {
+                              const st = badgeStyle(b, ir);
+                              return (
+                                <span
+                                  key={b}
+                                  className="inline-flex items-center gap-1.5 font-medium"
+                                  style={{ color: st.text }}
+                                >
+                                  <span
+                                    className="h-1.5 w-1.5 rounded-full"
+                                    style={{ backgroundColor: st.dot }}
+                                  />
+                                  {b}
+                                </span>
+                              );
+                            })}
+                          </div>
+                        )}
+
+                      {'go' in selectedExtra && selectedExtra.go && (
+                        <div>
+                          <div className="mb-1.5 flex items-center gap-1 text-[12px] font-medium text-slate-500">
+                            <ArrowUpRight size={13} aria-hidden="true" />
+                            {t('inspector.sectionGo')}
+                          </div>
+                          <RefLinkChip
+                            refTarget={
+                              selectedExtra.go.diagram
+                                ? selectedExtra.go
+                                : {
+                                    diagram:
+                                      'uiDiagramId' in selectedExtra && selectedExtra.uiDiagramId
+                                        ? selectedExtra.uiDiagramId
+                                        : '',
+                                    element: selectedExtra.go.element,
+                                  }
+                            }
+                            ir={ir}
+                            onJumpRef={onJumpRef}
+                            variant="inspector"
+                          />
+                        </div>
+                      )}
 
                       {selectedExtra.note && (
                         <div className="border-l-2 border-slate-300 pl-3 text-[13px] leading-relaxed text-slate-700 whitespace-pre-line">
@@ -1309,6 +1441,67 @@ export function InspectorDrawer({
                           </div>
                         </div>
                       )}
+
+                      {'backlinks' in selectedExtra &&
+                        selectedExtra.backlinks &&
+                        selectedExtra.backlinks.length > 0 &&
+                        'uiDiagramId' in selectedExtra &&
+                        selectedExtra.uiDiagramId &&
+                        'uiElemId' in selectedExtra &&
+                        selectedExtra.uiElemId && (
+                          <div>
+                            <div className="mb-1.5 text-[12px] font-medium text-slate-500">
+                              {t('inspector.sectionBacklinks')}
+                            </div>
+                            <div className="space-y-2">
+                              {selectedExtra.backlinks.map((bl) => (
+                                <div
+                                  key={bl.tableId}
+                                  className="rounded-lg border border-indigo-200/80 bg-indigo-50/40 p-2"
+                                >
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="flex min-w-0 items-center gap-1.5 text-[12px] font-semibold text-indigo-950">
+                                      <TableIcon size={13} className="shrink-0 text-indigo-600" aria-hidden="true" />
+                                      <span className="truncate">{bl.tableTitle}</span>
+                                      <span className="shrink-0 rounded bg-indigo-100 px-1 text-[10.5px] tabular-nums text-indigo-700">
+                                        {bl.rows.length}
+                                      </span>
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        onOpenTableFilter({
+                                          tableId: bl.tableId,
+                                          diagram: selectedExtra.uiDiagramId!,
+                                          nodeId: selectedExtra.uiElemId!,
+                                          nodeTitle: selectedExtra.title,
+                                        })
+                                      }
+                                      className="inline-flex shrink-0 items-center gap-1 rounded-md border border-indigo-200 bg-white px-2 py-0.5 text-[11px] font-medium text-indigo-700 transition-colors hover:bg-indigo-100/70 cursor-pointer"
+                                    >
+                                      <Funnel size={11} weight="fill" aria-hidden="true" />
+                                      {t('inspector.filterInTable')}
+                                    </button>
+                                  </div>
+                                  <div className="mt-1.5 space-y-0.5">
+                                    {bl.rows.slice(0, 6).map((row) => (
+                                      <button
+                                        key={row.id}
+                                        type="button"
+                                        onClick={() =>
+                                          onJumpRef({ diagram: bl.tableId, element: row.id })
+                                        }
+                                        className="block w-full truncate rounded px-1.5 py-0.5 text-left text-[11.5px] text-slate-700 transition-colors hover:bg-white hover:text-blue-700 cursor-pointer"
+                                      >
+                                        · {formatTableRowPreview(row)}
+                                      </button>
+                                    ))}
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        )}
                     </div>
                   )}
 

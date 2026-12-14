@@ -1,6 +1,7 @@
 import React, { useCallback, useRef, useState } from 'react';
 import { Tooltip } from '@base-ui/react/tooltip';
 import {
+  Browsers,
   Columns,
   Copy,
   Database,
@@ -19,7 +20,15 @@ import { formatViewCopyId } from '../lib/copyId';
 import { useI18n } from '../lib/i18n';
 import { ArchContextMenu, type ArchContextMenuEntry } from './ArchContextMenu';
 
-export type WorkbenchItemKind = 'graph' | 'timeline' | 'er' | 'sequence' | 'table' | 'doc' | 'board';
+export type WorkbenchItemKind =
+  | 'graph'
+  | 'timeline'
+  | 'er'
+  | 'sequence'
+  | 'table'
+  | 'doc'
+  | 'board'
+  | 'ui';
 
 export interface WorkbenchTab {
   id: string; // `${kind}:${targetId}`
@@ -449,6 +458,10 @@ function tabExistsInIr(ir: WorkspaceIr, tab: WorkbenchTab): boolean {
       return ir.tables.some((x) => x.id === tab.targetId);
     case 'doc':
       return ir.docs.some((x) => x.id === tab.targetId);
+    case 'board':
+      return (ir.boards ?? []).some((x) => x.id === tab.targetId);
+    case 'ui':
+      return (ir.uis ?? []).some((x) => x.id === tab.targetId);
     default:
       return false;
   }
@@ -508,6 +521,7 @@ export function lookupWorkbenchTitle(ir: WorkspaceIr, kind: WorkbenchItemKind, i
   if (kind === 'table') return ir.tables.find((x) => x.id === id)?.title ?? id;
   if (kind === 'doc') return ir.docs.find((x) => x.id === id)?.title ?? id;
   if (kind === 'board') return (ir.boards ?? []).find((x) => x.id === id)?.title ?? id;
+  if (kind === 'ui') return (ir.uis ?? []).find((x) => x.id === id)?.title ?? id;
   return id;
 }
 
@@ -527,6 +541,8 @@ function TabIcon({ kind }: { kind: WorkbenchItemKind }) {
       return <FileText size={14} className="shrink-0" aria-hidden="true" />;
     case 'board':
       return <Kanban size={14} className="shrink-0" aria-hidden="true" />;
+    case 'ui':
+      return <Browsers size={14} className="shrink-0" aria-hidden="true" />;
   }
 }
 

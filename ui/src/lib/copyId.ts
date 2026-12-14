@@ -13,6 +13,7 @@ export type ArchCopyKind =
   | 'table'
   | 'doc'
   | 'board'
+  | 'ui'
   | 'group'
   | 'edge'
   | 'decision'
@@ -43,6 +44,7 @@ function inferNodeDiagramKind(ir: WorkspaceIr | undefined, diagramId: string): A
   if (ir.ers.some((e) => e.id === diagramId)) return 'er';
   if (ir.timelines.some((t) => t.id === diagramId)) return 'timeline';
   if (ir.sequences.some((s) => s.id === diagramId)) return 'sequence';
+  if ((ir.uis ?? []).some((u) => u.id === diagramId)) return 'ui';
   return 'graph';
 }
 

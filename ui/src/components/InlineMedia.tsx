@@ -10,7 +10,12 @@ import {
   X,
 } from '@phosphor-icons/react';
 import type { MediaRefIr } from '../types/arch';
-import { resolveWorkspaceAssetUrl } from '../lib/api';
+import {
+  isMcpInlineMode,
+  isMcpMode,
+  resolveWorkspaceAssetUrl,
+  resolveWorkspaceAssetUrlAsync,
+} from '../lib/api';
 
 export type RichSegment =
   | { kind: 'text'; text: string }
@@ -21,6 +26,50 @@ let activeAudioEl: HTMLAudioElement | null = null;
 
 export function buildWorkspaceAssetUrl(mount: string, relPath: string): string {
   return resolveWorkspaceAssetUrl(mount, relPath);
+}
+
+/** 统一解析工作区媒体资产 URL：Web/Desktop/WASM 同步返回路径，MCP 沙盒异步拉取内联 data URI。 */
+function useWorkspaceAssetUrl(mount: string, relPath: string): {
+  url: string;
+  resolving: boolean;
+  resolveError: boolean;
+} {
+  const mcp = isMcpMode() || isMcpInlineMode();
+  const syncUrl = mcp ? '' : buildWorkspaceAssetUrl(mount, relPath);
+  const [asyncState, setAsyncState] = useState<{
+    url: string;
+    resolving: boolean;
+    resolveError: boolean;
+  }>(() => ({
+    url: syncUrl,
+    resolving: mcp,
+    resolveError: false,
+  }));
+
+  useEffect(() => {
+    if (!mcp) {
+      setAsyncState({ url: syncUrl, resolving: false, resolveError: false });
+      return;
+    }
+    let cancelled = false;
+    setAsyncState({ url: '', resolving: true, resolveError: false });
+    void resolveWorkspaceAssetUrlAsync(mount, relPath)
+      .then((resolved) => {
+        if (!cancelled) {
+          setAsyncState({ url: resolved, resolving: false, resolveError: !resolved });
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setAsyncState({ url: '', resolving: false, resolveError: true });
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [mcp, mount, relPath, syncUrl]);
+
+  return mcp ? asyncState : { url: syncUrl, resolving: false, resolveError: false };
 }
 
 function loadCachedImage(url: string): Promise<HTMLImageElement> {
@@ -236,7 +285,7 @@ export function InlineImageChip({
   media: MediaRefIr;
   compact?: boolean;
 }) {
-  const url = buildWorkspaceAssetUrl(media.mount, media.path);
+  const { url, resolving, resolveError } = useWorkspaceAssetUrl(media.mount, media.path);
   const cropRect = resolveCropRect(media);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
@@ -249,7 +298,11 @@ export function InlineImageChip({
 
   useEffect(() => {
     let cancelled = false;
-    if (!url) {
+    if (resolving) {
+      setStatus('loading');
+      return;
+    }
+    if (resolveError || !url) {
       setStatus('error');
       return;
     }
@@ -278,7 +331,7 @@ export function InlineImageChip({
     return () => {
       cancelled = true;
     };
-  }, [url, cropRect?.[0], cropRect?.[1], cropRect?.[2], cropRect?.[3], media.pixelated]);
+  }, [url, resolving, resolveError, cropRect?.[0], cropRect?.[1], cropRect?.[2], cropRect?.[3], media.pixelated]);
 
   if (status === 'error') {
     return (
@@ -459,7 +512,7 @@ function LightboxCropCanvas({
 }
 
 export function InlineAudioChip({ media }: { media: MediaRefIr }) {
-  const url = buildWorkspaceAssetUrl(media.mount, media.path);
+  const { url, resolving, resolveError } = useWorkspaceAssetUrl(media.mount, media.path);
   const audioRef = useRef<HTMLAudioElement>(null);
   const [playing, setPlaying] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -475,7 +528,8 @@ export function InlineAudioChip({ media }: { media: MediaRefIr }) {
       el.pause();
       return;
     }
-    if (!url) {
+    if (resolving) return;
+    if (resolveError || !url) {
       setFailed(true);
       return;
     }

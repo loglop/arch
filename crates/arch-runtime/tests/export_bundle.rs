@@ -73,6 +73,7 @@ fn export_showcase_plan_b_zip_matches_outline_and_roundtrips() {
         &format!("{DIR_MODELS}/release_roadmap.md"),
         &format!("{DIR_MODELS}/er_model.md"),
         &format!("{DIR_MODELS}/checkout_seq.md"),
+        &format!("{DIR_MODELS}/order_console.md"),
         &format!("{DIR_DOCS}/task_catalog.md"),
         &format!("{DIR_DOCS}/delivery_board.md"),
         &format!("{DIR_DOCS}/arch_notes.md"),
@@ -154,6 +155,25 @@ fn export_showcase_plan_b_zip_matches_outline_and_roundtrips() {
     assert!(doc_md.contains("> **[说明]"));
     assert!(!doc_md.contains("[!NOTE]"));
     assert!(doc_md.contains("../01-架构与拓扑图/checkout_flow.md#n_ord"));
+
+    // Verify UI prototype MD renders device badges, hierarchy, embedded GFM table, and navigation flow
+    let ui_md = std::str::from_utf8(
+        &bundle
+            .files
+            .iter()
+            .find(|f| f.rel_path == format!("{DIR_MODELS}/order_console.md"))
+            .unwrap()
+            .content,
+    )
+    .unwrap();
+    assert!(ui_md.contains("# 订单与履约控制台 UI 原型"));
+    assert!(ui_md.contains("`desktop`"));
+    assert!(ui_md.contains("`drawer`"));
+    assert!(ui_md.contains("`modal`"));
+    assert!(ui_md.contains("`mobile`"));
+    assert!(ui_md.contains("| 订单号 |"));
+    assert!(ui_md.contains("## 页面流转导航"));
+    assert!(ui_md.contains("../01-架构与拓扑图/checkout_flow.md#n_ord"));
 
     // Verify every SVG is valid well-formed XML wrapper & graph/er SVGs use rounded orthogonal routing
     for f in bundle

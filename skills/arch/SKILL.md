@@ -4,7 +4,7 @@ description: >-
   Author, validate, review, and collaborate with humans on stateful architecture
   and engineering workspaces powered by ArchDSL (`arch` CLI). Use whenever
   creating or editing `.arch` diagrams (`graph`, `sequence`, `er`, `timeline`,
-  `table`, `board`, `doc`), addressing human review comments (`arch comments` /
+  `table`, `board`, `doc`, `ui`), addressing human review comments (`arch comments` /
   `resolve` / `reopen`), updating interactive board issues (`arch issues`),
   querying structured `.arch` tables (`arch query`), running static checks
   (`arch check --json`), or exporting offline review bundles (`arch export`).
@@ -34,11 +34,12 @@ If `arch` is missing, direct the user to download a prebuilt binary from `https:
 
 1. **Branch-as-Node (`choice`)**: Model mutually exclusive alternatives as explicit canvas nodes inside `choice <decision> { option <val> { ... } }`. Inline `when { ... }` overrides inside a node body are **compile errors**.
 2. **Single-Flag Bypasses (`when`)**: Use `when (<flag> == true) { ... }` only for optional additive nodes/edges/rows; avoid merging multiple enum options with `in [...]` or `||` into a single node (triggers compiler warnings).
-3. **Static Cross-Diagram Links**: Link across all 7 view types (`graph`, `sequence`, `er`, `timeline`, `table`, `board`, `doc`) with `@diagram_id#element_id` (or `@diagram_id`). Every reference is statically checked by `arch check`.
-4. **Node Subgraph Drill-down (`drilldown` / `subgraph`)**: For composite graph nodes with complex internal steps, declare `drilldown: @<child_diagram_id>` pointing to an independent diagram (`graph`, `sequence`, `doc`, etc.). Studio renders a stacked-card backdrop, a dedicated bottom drill-down bar (click to drill down in place without opening a new tab; double-clicking the node still opens Inspector/comments), a breadcrumb return trail, and collapsible sidebar nesting without double-counting parent graph metrics.
-5. **Controlled Media Assets**: Declare `asset <mount>: "./relative/path"` in `workspace.arch` and embed verifiable visual/audio artifacts in `doc` via `@img(mount, "path", crop/tile/grid/scale)` or `@audio(mount, "path")`. Path traversal outside the workspace is rejected.
-6. **Precision Code Anchors (GitHub / Enterprise GHE)**: Declare `git_host` (optional, defaults to `https://github.com`) and `repo <alias>` mappings in `workspace.arch`, then attach exact line-range anchors (`alias[@ref]:path/to/File.java:10-42` or `#L10-L42`) via `code: [...]` on `graph` nodes, `sequence` participants/messages, `er` entities, `timeline` bars, `board` items, `table` row tails (`@code(...)`), or inline `@code(...)` anywhere in `doc` blocks, table cells, and element notes. Query `arch dsl code` for full syntax.
-7. **Bilingual-Safe Identifiers**: Badges, labels, notes, and column headers support both English and Chinese cleanly. Keep structural IDs ASCII (`snake_case` or `UPPER_SNAKE`).
+3. **Static Cross-Diagram Links**: Link across all 8 view types (`graph`, `sequence`, `er`, `timeline`, `table`, `board`, `doc`, `ui`) with `@diagram_id#element_id` (or `@diagram_id`). Every reference is statically checked by `arch check`.
+4. **Node Subgraph Drill-down (`drilldown` / `subgraph`)**: For composite graph nodes with complex internal steps, declare `drilldown: @<child_diagram_id>` pointing to an independent diagram (`graph`, `sequence`, `doc`, `ui`, etc.). Studio renders a stacked-card backdrop, a dedicated bottom drill-down bar (click to drill down in place without opening a new tab; double-clicking the node still opens Inspector/comments), a breadcrumb return trail, and collapsible sidebar nesting without double-counting parent graph metrics.
+5. **Interactive UI/UX Wireframes & Prototypes (`ui`)**: Model single-screen or multi-screen interactive prototypes (`screen <id> "<title>" { device: desktop|tablet|mobile|modal|drawer ... }`) with 34 built-in primitives (containers `header`/`sidebar`/`main`/`footer`/`row`/`col`/`grid`/`card`/`section`/`tabs`/`tab`, display `heading`/`text`/`badge`/`stat`/`alert`/`list`/`table`/`avatar`/`image`/`divider`/`empty`/`skeleton`, nav `nav`/`breadcrumb`/`pagination`, form/action `button`/`input`/`textarea`/`select`/`switch`/`checkbox`/`radio`/`search`), embedded pipe `table`, `choice`/`when` UX variant comparison, and `go: #screen_id` navigation (opening `modal`/`drawer` overlays or switching screens). Query `arch dsl ui` for full syntax.
+6. **Controlled Media Assets**: Declare `asset <mount>: "./relative/path"` in `workspace.arch` and embed verifiable visual/audio artifacts in `doc` or `ui` via `@img(mount, "path", crop/tile/grid/scale)` or `@audio(mount, "path")`. Path traversal outside the workspace is rejected.
+7. **Precision Code Anchors (GitHub / Enterprise GHE)**: Declare `git_host` (optional, defaults to `https://github.com`) and `repo <alias>` mappings in `workspace.arch`, then attach exact line-range anchors (`alias[@ref]:path/to/File.java:10-42` or `#L10-L42`) via `code: [...]` on `graph` nodes, `sequence` participants/messages, `er` entities, `timeline` bars, `board` items, `ui` screens/nodes, `table` row tails (`@code(...)`), or inline `@code(...)` anywhere in `doc` blocks, table cells, and element notes. Query `arch dsl code` for full syntax.
+8. **Bilingual-Safe Identifiers**: Badges, labels, notes, and column headers support both English and Chinese cleanly. Keep structural IDs ASCII (`snake_case` or `UPPER_SNAKE`).
 
 ---
 
@@ -52,7 +53,7 @@ arch dsl <topic>             # Print exact syntax & examples for one topic
 arch dsl --json <topic>      # Structured JSON manual
 ```
 
-Common topics: `overview`, `workspace`, `code`, `decision`, `choice`, `graph`, `layout`, `er`, `timeline`, `sequence`, `table`, `doc`, `board`, `view`, `workflow`.
+Common topics: `overview`, `workspace`, `code`, `decision`, `choice`, `graph`, `layout`, `er`, `timeline`, `sequence`, `table`, `doc`, `board`, `ui`, `view`, `workflow`.
 
 ---
 
@@ -114,6 +115,14 @@ arch issues move   <dir> done <id1> <id2> --resolution "Verified in Studio"
 ```
 
 Active Desktop, HTTP/SSE Server, and Chromium WASM Studio sessions automatically hot-reload `.arch` and `.arch/*.json` edits so the human reviewer sees updates immediately.
+
+### Fast Zero-Disk UI/UX Confirmation (`arch_dsl` → `arch_check` → `arch_inline`)
+
+When the Arch MCP server is available and you want quick human sign-off on page layout, form fields, modal/drawer flows, or A/B `choice` UX variants **before** writing frontend code:
+
+- Call `arch_dsl(topic: "ui")` (or other diagram topics) when unsure of exact DSL syntax, then validate via `arch_check(source: "...")` before rendering so syntax/reference issues are fixed without spawning broken cards.
+- Call `arch_inline` with the validated inline `ui` ArchDSL snippet (`source: "ui ... { ... }"`): compiles in memory with zero workspace setup or disk writes, rendering an interactive clickable wireframe directly inside the conversation (screen tabs, `modal`/`drawer` overlays via `go: #screen_id`, and live decision toggles). By default `arch_inline` fails closed when compilation errors occur (returning exact `file:line:col` diagnostics without rendering a broken card; pass `allowErrors: true` only when explicitly debugging partial output).
+- Once confirmed by the human, either implement the UI directly or persist the approved `ui` block into the project's `.arch` workspace.
 
 ### Step E — Export Offline Deliverables (When Requested)
 

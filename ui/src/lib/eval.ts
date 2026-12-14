@@ -1,4 +1,14 @@
-import type { ConditionExpr, DecisionValue, DocBlockIr, NodeIr, WorkspaceIr } from '../types/arch';
+import type {
+  ConditionExpr,
+  DecisionValue,
+  DocBlockIr,
+  NodeChoiceMeta,
+  NodeIr,
+  UiIr,
+  UiNodeIr,
+  UiScreenIr,
+  WorkspaceIr,
+} from '../types/arch';
 
 function asStr(v: DecisionValue | undefined): string | undefined {
   if (typeof v === 'string') return v;
@@ -86,7 +96,7 @@ export function extractSimpleActivation(
 }
 
 export function extractNodeActivation(
-  node: NodeIr,
+  node: { choice?: NodeChoiceMeta | null; when?: ConditionExpr | null },
   ir?: WorkspaceIr
 ): { decisionId: string; value: DecisionValue } | null {
   if (node.choice) {
@@ -130,7 +140,11 @@ export function enforceConfirmedDecisions(
 }
 
 /** 判断未激活节点是否归属已定案(confirmed)决策的落选分支，用于渲染「已弃用/禁用态」。 */
-export function isNodeDeprecated(node: NodeIr, ir: WorkspaceIr, active: boolean): boolean {
+export function isNodeDeprecated(
+  node: { choice?: NodeChoiceMeta | null; when?: ConditionExpr | null },
+  ir: WorkspaceIr,
+  active: boolean
+): boolean {
   if (active) return false;
   const activation = extractNodeActivation(node, ir);
   if (!activation) return false;
@@ -151,6 +165,60 @@ export function findDocBlock(blocks: DocBlockIr[] | undefined, blockId: string):
     if (found) return found;
   }
   return undefined;
+}
+
+export function findUiNodeInTree(nodes: UiNodeIr[] | undefined, nodeId: string): UiNodeIr | undefined {
+  if (!nodes) return undefined;
+  for (const n of nodes) {
+    if (n.id === nodeId) return n;
+    const found = findUiNodeInTree(n.children, nodeId);
+    if (found) return found;
+  }
+  return undefined;
+}
+
+export type ResolvedUiElement =
+  | { type: 'screen'; screen: UiScreenIr }
+  | { type: 'node'; screen: UiScreenIr; node: UiNodeIr };
+
+export function findUiElement(ui: UiIr | undefined, elemId: string): ResolvedUiElement | null {
+  if (!ui) return null;
+  for (const screen of ui.screens) {
+    if (screen.id === elemId) {
+      return { type: 'screen', screen };
+    }
+    const found = findUiNodeInTree(screen.children, elemId);
+    if (found) {
+      return { type: 'node', screen, node: found };
+    }
+  }
+  return null;
+}
+
+export function uiNodeDisplayTitle(node: UiNodeIr): string {
+  if (node.label && node.label.trim().length > 0) return node.label.trim();
+  if (node.value && node.value.trim().length > 0) return node.value.trim();
+  if (node.placeholder && node.placeholder.trim().length > 0) return node.placeholder.trim();
+  return node.explicitId ? `${node.kind} #${node.id}` : node.kind;
+}
+
+function collectUiNodeDecisions(nodes: UiNodeIr[], out: Set<string>): void {
+  for (const n of nodes) {
+    collectExprDecisions(n.when, out);
+    if (n.choice?.decision) out.add(n.choice.decision);
+    if (n.children.length > 0) collectUiNodeDecisions(n.children, out);
+  }
+}
+
+export function collectUiDecisions(ui: UiIr, out: Set<string>): void {
+  for (const ch of ui.choices ?? []) {
+    if (ch.decision) out.add(ch.decision);
+  }
+  for (const sc of ui.screens) {
+    collectExprDecisions(sc.when, out);
+    if (sc.choice?.decision) out.add(sc.choice.decision);
+    collectUiNodeDecisions(sc.children, out);
+  }
 }
 
 export function badgeStyle(name: string, ir: WorkspaceIr): { bg: string; text: string; border: string; dot: string } {
